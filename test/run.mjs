@@ -30,6 +30,11 @@ const fakeFetch = async (url, init = {}) => {
     web_project_units: [{ development_id: "d1", unit_name: "1A", bedrooms: 2, price: "330000", internal_m2: "80" }],
     web_woning_historie: [{ property_id: "x", datum: "2026-10-01", oude_prijs: "1100000", nieuwe_prijs: "999000" }],
     web_woning_omschrijvingen: [{ lang: "nl", body: "Mooi" }],
+    web_kansen: [{ property_id: "x", groep_plaats: 8, groep_niveau: "gemeente", groep_n: 22, m2_prijs: "5876", gem_m2: "6885", groep_min_m2: "2679", groep_max_m2: "14335", pct_onder: "14.7", vergelijk_soort: "penthouse", zwembad: "gedeeld", slk_van: 3, slk_tot: 3, m2_van: 153, m2_tot: 187, is_kans: true, is_topkans: false }],
+    web_plaatsen: [{ id: 8, name_en: "Marbella" }],
+    web_project_units_alle: [...Array(2)].map(() => ({ status: "Available" })).concat([...Array(70)].map(() => ({ status: "Sold" })), [...Array(12)].map(() => ({ status: "Reserved" }))),
+    web_project_verloop: [{ dag: "2026-10-01", totaal: 84, vrij: 10, gereserveerd: 10, verkocht: 64, markt_weg: 70 }, { dag: "2026-11-01", totaal: 84, vrij: 6, gereserveerd: 12, verkocht: 66, markt_weg: 74 }, { dag: "2026-12-08", totaal: 84, vrij: 2, gereserveerd: 12, verkocht: 70, markt_weg: 82 }],
+    web_unit_prijswijzigingen: [{ unit_name: "1A", old_price: "320000", new_price: "330000", dag: new Date().toISOString().slice(0, 10) }],
     aankoopkosten: [{ item: "itp", kind: "tax", rate: 0.07, amount: 69930, verified: true, note: "x" }, { item: "notary", kind: "estimate", rate: 0.002, amount: 1998, verified: false, note: null }],
   }[table] ?? [];
   return new Response(JSON.stringify(data), { headers: { "content-range": `0-0/${data.length}` } });
@@ -129,6 +134,12 @@ const dref = d.body.result.structuredContent?.results?.[0]?.reference ?? "R48931
 console.log("     ", JSON.stringify(d.body.result.structuredContent?.results?.[0]).slice(0, 300));
 const gd = await call("get_development", { reference: dref });
 check("get_development", !gd.body.result.isError && Array.isArray(gd.body.result.structuredContent.available_units), JSON.stringify(gd.body.result).slice(0, 300));
+{
+  const pc = g.body.result.structuredContent.price_comparison;
+  check("get_property price_comparison", pc && pc.difference_pct === -15 && pc.verdict === "below_average" && pc.compared_within === "Marbella" && pc.opportunity === "opportunity", JSON.stringify(pc));
+  const av = gd.body.result.structuredContent.availability;
+  check("get_development availability", av && av.available === 2 && av.sold === 70 && av.reserved === 12 && av.units_total === 84 && av.sold_last_28_days === 8 && av.units_per_week === 2 && av.price_changes_90_days?.up === 1, JSON.stringify(av));
+}
 console.log("      units:", gd.body.result.structuredContent?.available_units?.length);
 
 check("search tool has widget meta", list.body.result.tools.find(t => t.name === "search_properties")._meta?.ui?.resourceUri === "ui://wesellhomes/resultaten-v1.html");

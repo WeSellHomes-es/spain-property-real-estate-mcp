@@ -28,7 +28,7 @@ export interface Ctx {
 }
 
 const SERVER_NAME = "wesellhomes-woningzoeker";
-const SERVER_VERSION = "0.5.1";
+const SERVER_VERSION = "0.6.0";
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_LIMIT = 25;
 // Hooguit 100 tekens (server card en MCP-register).
@@ -122,6 +122,28 @@ const S_LIST = {
   },
   required: ["results"],
 };
+const S_PRICE_CMP = {
+  type: "object",
+  description: "How the asking price per m² compares with similar homes nearby (same as on wesellhomes.es). A comparison with asking prices, not a valuation.",
+  properties: {
+    price_per_m2_eur: S_NUM, comparable_average_per_m2_eur: S_NUM,
+    difference_pct: { type: "number", description: "Negative = cheaper than similar homes, positive = more expensive" },
+    verdict: { type: "string", enum: ["below_average", "around_average", "above_average"] },
+    comparable_homes: S_NUM, compared_within: S_STR, compared_level: S_STR, comparable_group: { type: "object" },
+    opportunity: { type: "string", enum: ["opportunity", "top_opportunity"] }, note: S_STR,
+  },
+};
+const S_AVAIL = {
+  type: "object",
+  description: "Availability of a new-build project: units per status, net sold in the last 28 days and price changes (same rules as the WeSellHomes New-Build Monitor).",
+  properties: {
+    units_total: S_NUM, available: S_NUM, on_hold: S_NUM, reserved: S_NUM, sold: S_NUM, sold_or_reserved_pct: S_NUM,
+    sold_last_28_days: S_NUM, units_per_week: S_NUM, sell_out_forecast_month: S_STR, measured_on: S_STR,
+    price_changes_90_days: { type: "object", properties: { up: S_NUM, down: S_NUM } },
+    latest_price_changes: { type: "array", items: { type: "object" } }, note: S_STR,
+  },
+};
+
 const OUTPUT_SCHEMAS: Record<string, Row> = {
   search_properties: S_LIST,
   search_new_developments: S_LIST,
@@ -138,12 +160,14 @@ const OUTPUT_SCHEMAS: Record<string, Row> = {
       listed_since: S_STR,
       price_per_m2_eur: S_NUM,
       price_history: { type: "array", items: { type: "object" } },
+      price_comparison: S_PRICE_CMP,
       available_units: { type: "array", items: { type: "object" } },
+      availability: S_AVAIL,
     },
   },
   get_development: {
     ...S_ITEM,
-    properties: { ...S_ITEM.properties, photos: { type: "array", items: S_STR }, available_units: { type: "array", items: { type: "object" } } },
+    properties: { ...S_ITEM.properties, photos: { type: "array", items: S_STR }, availability: S_AVAIL, available_units: { type: "array", items: { type: "object" } } },
   },
   list_locations: {
     type: "object",
@@ -247,7 +271,7 @@ const TOOLS = [
     name: "get_property",
     title: "Get home details",
     description:
-      "Full details of one home by its reference (e.g. 'R5288821'): description, features, all photos and the link on wesellhomes.es.",
+      "Full details of one home by its reference (e.g. 'R5288821'): description, features, photos, price history, a price comparison with similar homes nearby (asking price per m² against their average) and the link on wesellhomes.es.",
     inputSchema: {
       type: "object",
       properties: {
@@ -287,7 +311,7 @@ const TOOLS = [
     name: "get_development",
     title: "Get new-build project details",
     description:
-      "Details of one new-build development by reference (e.g. 'R4893106'), including the available units with bedrooms, size and price.",
+      "Details of one new-build development by reference (e.g. 'R4893106'): availability (units available, reserved and sold, net sold in the last 28 days, sales pace, sell-out forecast, recent price changes) and the available units with bedrooms, size and price.",
     inputSchema: {
       type: "object",
       properties: { reference: { type: "string", description: "Project reference, e.g. R4893106" } },
@@ -312,7 +336,7 @@ const TOOLS = [
     name: "compare_properties",
     title: "Compare homes",
     description:
-      "Compare 2 to 6 homes side by side by reference: price, price per m², size, bedrooms, pool and price reductions.",
+      "Compare 2 to 6 homes side by side by reference: price, price per m², size, bedrooms, pool, price reductions and how each price compares with similar homes nearby.",
     inputSchema: {
       type: "object",
       properties: {
@@ -879,7 +903,8 @@ export class Server {
       } catch { /* val terug op Engels */ }
     }
     const base = this.summarizeProperty(p);
-    const history = (await this.priceHistory([p.id])).get(p.id) ?? [];
+    const [histMap, cmpMap] = await Promise.all([this.priceHistory([p.id]), this.priceComparisons([p.id])]);
+    const history = histMap.get(p.id) ?? [];
     const pics = (Array.isArray(p.pictures) ? p.pictures : []).map((x: Row) => x?.url).filter(Boolean);
     return {
       ...base,
@@ -893,6 +918,7 @@ export class Server {
       listed_since: p.first_seen_at ? String(p.first_seen_at).slice(0, 10) : undefined,
       price_history: history.length ? history : undefined,
       price_per_m2_eur: num(p.built_m2) && money(p.price) ? Math.round(money(p.price)! / num(p.built_m2)!) : undefined,
+      price_comparison: cmpMap.get(p.id),
       how_to_contact: "Request info or a viewing via the url (wesellhomes.es).",
     };
   }
@@ -916,6 +942,125 @@ export class Server {
     return out;
   }
 
+  // ------------------------------------------------------- prijsvergelijking en beschikbaarheid
+
+  /**
+   * Prijsvergelijking per woning, dezelfde als op wesellhomes.es: uit web_kansen (de database kiest per woning
+   * een groep vergelijkbare woningen: zelfde soort en zwembad, slaapkamers, woonoppervlak binnen 10%, eerst de
+   * buurt en anders de gemeente). Meer dan 50% onder of meer dan het dubbele is vrijwel altijd een datafout:
+   * dan geen vergelijking, net als op de site.
+   */
+  async priceComparisons(ids: string[]): Promise<Map<string, Row>> {
+    const out = new Map<string, Row>();
+    if (!ids.length) return out;
+    try {
+      const { rows } = await this.db.get("web_kansen", [
+        ["select", "property_id,groep_plaats,groep_niveau,groep_n,m2_prijs,gem_m2,groep_min_m2,groep_max_m2,pct_onder,vergelijk_soort,soortgroep,zwembad,slk_van,slk_tot,m2_van,m2_tot,is_kans,is_topkans"],
+        ["property_id", `in.(${ids.join(",")})`],
+      ]);
+      const placeIds = [...new Set(rows.map((r) => r.groep_plaats).filter((x) => x != null))];
+      const names = new Map<string, string>();
+      if (placeIds.length) {
+        try {
+          const { rows: pl } = await this.db.get("web_plaatsen", [["select", "id,name_en"], ["id", `in.(${placeIds.join(",")})`]]);
+          for (const x of pl) names.set(String(x.id), x.name_en);
+        } catch { /* naam is extra */ }
+      }
+      for (const r of rows) {
+        const m2 = num(r.m2_prijs), gem = num(r.gem_m2), onder = num(r.pct_onder);
+        if (!m2 || !gem || onder === undefined || onder > 50 || onder < -100) continue;
+        const pct = -Math.round(onder);
+        const o: Row = {
+          price_per_m2_eur: Math.round(m2),
+          comparable_average_per_m2_eur: Math.round(gem),
+          difference_pct: pct,
+          verdict: Math.abs(pct) < 10 ? "around_average" : pct < 0 ? "below_average" : "above_average",
+          comparable_homes: num(r.groep_n),
+          compared_within: names.get(String(r.groep_plaats)),
+          compared_level: r.groep_niveau ?? undefined,
+          comparable_group: {
+            type: r.vergelijk_soort ?? r.soortgroep ?? undefined,
+            pool: r.zwembad ?? undefined,
+            bedrooms: r.slk_van != null && r.slk_tot != null ? [num(r.slk_van), num(r.slk_tot)] : undefined,
+            built_m2: r.m2_van != null && r.m2_tot != null ? [num(r.m2_van), num(r.m2_tot)] : undefined,
+            price_per_m2_range_eur: [Math.round(num(r.groep_min_m2) ?? 0), Math.round(num(r.groep_max_m2) ?? 0)],
+          },
+          opportunity: r.is_topkans === true ? "top_opportunity" : r.is_kans === true ? "opportunity" : undefined,
+          note: "A comparison with asking prices of similar homes, not a valuation.",
+        };
+        for (const k of Object.keys(o)) if (o[k] === undefined) delete o[k];
+        for (const k of Object.keys(o.comparable_group)) if (o.comparable_group[k] === undefined) delete o.comparable_group[k];
+        out.set(r.property_id, o);
+      }
+    } catch { /* vergelijking is extra */ }
+    return out;
+  }
+
+  /**
+   * Beschikbaarheid van een nieuwbouwproject, dezelfde regels als de Nieuwbouwmonitor op wesellhomes.es: de stand
+   * per status uit web_project_units_alle, en "van de markt in 28 dagen" netto uit de dagstanden
+   * (web_project_verloop.markt_weg; zonder die kolom gereserveerd + verkocht), nooit negatief.
+   */
+  async developmentAvailability(devId: string): Promise<Row | undefined> {
+    try {
+      const sinds = new Date(Date.now() - 120 * 86400000).toISOString().slice(0, 10);
+      const [units, verloop, wijz] = await Promise.all([
+        this.db.get("web_project_units_alle", [["select", "status"], ["development_id", "eq." + devId], ["limit", "2000"]]),
+        this.db.get("web_project_verloop", [["select", "dag,totaal,vrij,gereserveerd,verkocht,markt_weg"], ["development_id", "eq." + devId], ["dag", "gte." + sinds], ["order", "dag.asc"], ["limit", "200"]]).catch(() => ({ rows: [] as Row[] })),
+        this.db.get("web_unit_prijswijzigingen", [["select", "unit_name,old_price,new_price,dag"], ["development_id", "eq." + devId], ["order", "dag.desc"], ["limit", "200"]]).catch(() => ({ rows: [] as Row[] })),
+      ]);
+      const c: Record<string, number> = {};
+      for (const u of units.rows) { const k = String(u.status ?? "Unknown"); c[k] = (c[k] ?? 0) + 1; }
+      const total = units.rows.length;
+      const out: Row = {
+        units_total: total || undefined,
+        available: c.Available ?? 0,
+        on_hold: c.Hold ?? 0,
+        reserved: c.Reserved ?? 0,
+        sold: c.Sold ?? 0,
+        sold_or_reserved_pct: total ? Math.round((((c.Reserved ?? 0) + (c.Sold ?? 0)) / total) * 100) : undefined,
+      };
+      const st = verloop.rows.map((r) => ({
+        dag: String(r.dag).slice(0, 10),
+        vrij: Number(r.vrij),
+        markt: r.markt_weg == null ? Number(r.gereserveerd) + Number(r.verkocht) : Number(r.markt_weg),
+      }));
+      if (st.length) {
+        const nu = st[st.length - 1];
+        const grens = new Date(new Date(nu.dag + "T12:00:00Z").getTime() - 28 * 86400000).toISOString().slice(0, 10);
+        let toen: typeof nu | undefined;
+        for (const x of st) { if (x.dag > grens) break; toen = x; }
+        if (toen) {
+          const weg = Math.max(0, nu.markt - toen.markt);
+          const perWeek = weg / 4;
+          out.sold_last_28_days = weg;
+          out.units_per_week = Math.round(perWeek * 10) / 10;
+          if (perWeek > 0 && out.available > 0) {
+            const dagen = Math.round((out.available / perWeek) * 7);
+            if (dagen <= 36 * 30.44) out.sell_out_forecast_month = new Date(Date.now() + dagen * 86400000).toISOString().slice(0, 7);
+          }
+        }
+        out.measured_on = nu.dag;
+      }
+      const wz = wijz.rows.map((w) => ({ unit: w.unit_name ?? undefined, date: String(w.dag).slice(0, 10), old_price_eur: money(w.old_price), new_price_eur: money(w.new_price) }))
+        .filter((w) => w.old_price_eur && w.new_price_eur && w.old_price_eur !== w.new_price_eur);
+      if (wz.length) {
+        const d90 = new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10);
+        const recent = wz.filter((w) => w.date >= d90);
+        out.price_changes_90_days = {
+          up: recent.filter((w) => w.new_price_eur! > w.old_price_eur!).length,
+          down: recent.filter((w) => w.new_price_eur! < w.old_price_eur!).length,
+        };
+        out.latest_price_changes = wz.slice(0, 8);
+      }
+      out.note = "Sold in the last 28 days is net: units that left the market minus units that came back.";
+      for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
+      return out;
+    } catch {
+      return undefined;
+    }
+  }
+
   async compareProperties(a: Row) {
     const refs = [...new Set((Array.isArray(a.references) ? a.references : []).map(normRef))].slice(0, 6);
     if (refs.length < 2) throw new ToolError("Give at least 2 references to compare.");
@@ -923,7 +1068,7 @@ export class Server {
       ["select", "id," + LIST_FIELDS],
       ["reference", `in.(${refs.map(quoteValue).join(",")})`],
     ]);
-    const hist = await this.priceHistory(rows.map((r) => r.id));
+    const [hist, cmp] = await Promise.all([this.priceHistory(rows.map((r) => r.id)), this.priceComparisons(rows.map((r) => r.id))]);
     const byRef = new Map(rows.map((r) => [r.reference, r]));
     const properties = refs.filter((r) => byRef.has(r)).map((ref) => {
       const r = byRef.get(ref)!;
@@ -933,6 +1078,7 @@ export class Server {
         ...s,
         price_per_m2_eur: m2 && money(r.price) ? Math.round(money(r.price)! / m2) : undefined,
         price_history: hist.get(r.id) ?? [],
+        price_comparison: cmp.get(r.id),
       };
     });
     const missing = refs.filter((r) => !byRef.has(r));
@@ -1384,9 +1530,11 @@ export class Server {
       ["limit", "60"],
     ]);
     const photos: string[] = Array.isArray(d.fotos) ? d.fotos.slice(0, 8) : d.cover_url ? [d.cover_url] : [];
+    const availability = await this.developmentAvailability(d.id);
     return {
       ...this.summarizeDevelopment(d, photos[0]),
       photos,
+      availability,
       available_units: units.map((u) => {
         const o: Row = {
           unit: [u.block_name, u.unit_name].filter(Boolean).join(" ") || undefined,

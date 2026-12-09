@@ -13,10 +13,10 @@ An MCP server that lets ChatGPT, Claude and other AI assistants search homes, vi
 | Tool | What it does |
 |---|---|
 | `search_properties` | Search homes by town, province, price, type, bedrooms, bathrooms, size, pool, new build or resale, features (sea views, golf, beachfront) |
-| `get_property` / `get_properties` | Full details of one or more homes |
-| `search_new_developments` / `get_development` | New-build projects and their available units |
+| `get_property` / `get_properties` | Full details of one or more homes, with a price comparison against similar homes nearby (asking price per m² against their average; not a valuation) |
+| `search_new_developments` / `get_development` | New-build projects: availability (available, reserved, sold, net sold in the last 28 days, sales pace, sell-out forecast, price changes) and the available units |
 | `list_locations` | Towns per province with the number of listings |
-| `compare_properties` | Compare 2 to 6 homes side by side |
+| `compare_properties` | Compare 2 to 6 homes side by side, including each price comparison |
 | `estimate_buying_costs` | Taxes and fees of buying in Spain, by region and new build or resale |
 | `search` / `fetch` | Free-text search in the format ChatGPT deep research expects |
 | `save_home`, `remove_saved_home`, `my_saved_homes`, `save_search`, `my_saved_searches`, `request_viewing` | Need sign-in. Saved homes and searches appear in the WeSellHomes app as well |
