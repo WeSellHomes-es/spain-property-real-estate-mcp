@@ -142,11 +142,11 @@ check("get_development", !gd.body.result.isError && Array.isArray(gd.body.result
 }
 console.log("      units:", gd.body.result.structuredContent?.available_units?.length);
 
-check("search tool has widget meta", list.body.result.tools.find(t => t.name === "search_properties")._meta?.ui?.resourceUri === "ui://wesellhomes/resultaten-v1.html");
+check("search tool has widget meta", list.body.result.tools.find(t => t.name === "search_properties")._meta?.ui?.resourceUri === "ui://wesellhomes/resultaten-v2.html");
 check("search (gpt) has no widget", !list.body.result.tools.find(t => t.name === "search")._meta?.ui);
 const rl = await rpc("resources/list", {});
 check("resources/list", rl.body.result.resources[0].mimeType === "text/html;profile=mcp-app");
-const rr = await rpc("resources/read", { uri: "ui://wesellhomes/resultaten-v1.html" });
+const rr = await rpc("resources/read", { uri: "ui://wesellhomes/resultaten-v2.html" });
 check("resources/read html", rr.body.result.contents[0].text.startsWith("<!doctype html>") && rr.body.result.contents[0]._meta.ui.csp.resourceDomains.length > 0);
 const cmp = await call("compare_properties", { references: ["R5288821", "R5467243"] });
 check("compare_properties", cmp.body.result.structuredContent?.kind === "comparison", JSON.stringify(cmp.body.result).slice(0, 300));
