@@ -3,7 +3,7 @@
   "name": "es.wesellhomes/spain-property-real-estate",
   "title": "Spain Property Search: homes and new builds for sale (WeSellHomes)",
   "description": "Homes, villas, apartments and new builds for sale in Spain: Costa del Sol, Costa Blanca, Murcia.",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "websiteUrl": "https://wesellhomes.es",
   "repository": {
     "url": "https://github.com/WeSellHomes-es/spain-property-real-estate-mcp",

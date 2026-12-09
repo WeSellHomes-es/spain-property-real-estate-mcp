@@ -28,7 +28,7 @@ export interface Ctx {
 }
 
 const SERVER_NAME = "wesellhomes-woningzoeker";
-const SERVER_VERSION = "0.6.0";
+const SERVER_VERSION = "0.7.0";
 const PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_LIMIT = 25;
 // Hooguit 100 tekens (server card en MCP-register).
@@ -41,6 +41,8 @@ const INSTRUCTIONS = `Search homes for sale in Spain (Costa del Sol, Costa Blanc
 - Use search_properties for existing homes and new-build homes; use search_new_developments for new-build projects with their price list.
 - Use compare_properties when the user wants to compare 2 to 6 homes side by side.
 - Use estimate_buying_costs when the user asks what a purchase costs on top of the price (taxes, notary, lawyer).
+- Use search_opportunities for homes priced below similar homes nearby, and get_market_figures for prices and trends in a town. get_property includes a price comparison and get_development includes availability, sales pace, payment plan, distances, beach walk and floor plans. Always say that a price comparison is a comparison with asking prices, not a valuation.
+- Use estimate_modular_build when the user wants to build a house on a plot.
 - Results are also shown as visual cards. Still mention the "url" of each result: that page on wesellhomes.es has all photos, the full description and a contact form to request info or a viewing.
 - Prices are asking prices in EUR. Data comes from the agency's own listings and the Resales Online network and is refreshed daily.
 - With a signed-in WeSellHomes account the user can also save homes (save_home, my_saved_homes), save searches with email alerts (save_search) and request a viewing (request_viewing). Offer this when it helps, e.g. after showing homes the user likes. Only send a request when the user asked for it.
@@ -145,6 +147,26 @@ const S_AVAIL = {
 };
 
 const OUTPUT_SCHEMAS: Record<string, Row> = {
+  search_opportunities: S_LIST,
+  get_market_figures: {
+    type: "object",
+    properties: {
+      place: S_STR, place_type: S_STR, segment: S_STR, month: S_STR, measured_on: S_STR,
+      homes_for_sale: S_NUM, average_price_eur: S_NUM, median_price_eur: S_NUM, average_price_per_m2_eur: S_NUM, median_price_per_m2_eur: S_NUM,
+      pct_with_price_cut: S_NUM, median_days_on_market: S_NUM, new_listings_this_month: S_NUM, removed_this_month: S_NUM, price_cuts_this_month: S_NUM,
+      new_build_projects: S_NUM, new_build_units_available: S_NUM,
+      trend: { type: "array", items: { type: "object" } }, other_segments: { type: "object" }, note: S_STR,
+    },
+    required: ["place"],
+  },
+  estimate_modular_build: {
+    type: "object",
+    properties: {
+      kind: S_STR, coast: S_STR, reference: S_STR, url: S_STR, plot_m2: S_NUM, house_m2: S_NUM, floors: S_NUM, footprint_m2: S_NUM, pool: S_BOOL,
+      low_eur: S_NUM, high_eur: S_NUM, too_big_for_plot: S_BOOL, max_footprint_m2: S_NUM, partner: S_STR, more_info_url: S_STR, note: S_STR,
+    },
+    required: ["low_eur", "high_eur"],
+  },
   search_properties: S_LIST,
   search_new_developments: S_LIST,
   get_properties: S_LIST,
@@ -161,13 +183,24 @@ const OUTPUT_SCHEMAS: Record<string, Row> = {
       price_per_m2_eur: S_NUM,
       price_history: { type: "array", items: { type: "object" } },
       price_comparison: S_PRICE_CMP,
+      plot_price_comparison: { type: "object", description: "Plots only: price per m² of plot against similar plots nearby. Not a valuation." },
+      modular_build_hint: S_STR,
       available_units: { type: "array", items: { type: "object" } },
       availability: S_AVAIL,
     },
   },
   get_development: {
     ...S_ITEM,
-    properties: { ...S_ITEM.properties, photos: { type: "array", items: S_STR }, availability: S_AVAIL, available_units: { type: "array", items: { type: "object" } } },
+    properties: {
+      ...S_ITEM.properties, photos: { type: "array", items: S_STR }, availability: S_AVAIL,
+      available_units: { type: "array", items: { type: "object" }, description: "Available units; each may have sea_view (yes/partial) and floor_plan (image URL)" },
+      distances_km: { type: "object", description: "Distance in km to beach, golf, airport, town centre, supermarket, hospital, marina" },
+      airports: { type: "array", items: { type: "object" } },
+      beach_walk: { type: "object", description: "Measured walking route to the nearest beach: minutes there and back, climb back, verdict good/walkable/not_walkable" },
+      payment_plan: { type: "object", description: "Reservation fee and payment percentages on contract, during construction and on completion" },
+      makers: { type: "object", description: "Developer and architects" },
+      building_licence: S_BOOL, construction_start: S_STR, key_ready: S_BOOL, resale_by_owner: S_BOOL,
+    },
   },
   list_locations: {
     type: "object",
@@ -217,6 +250,7 @@ const WITH_WIDGET: Record<string, [string, string]> = {
   compare_properties: ["Comparing homes…", "Comparison ready"],
   get_properties: ["Loading homes…", "Homes loaded"],
   estimate_buying_costs: ["Calculating buying costs…", "Buying costs ready"],
+  search_opportunities: ["Finding opportunities…", "Opportunities found"],
   my_saved_homes: ["Loading your saved homes…", "Your saved homes"],
 };
 
@@ -289,7 +323,7 @@ const TOOLS = [
     name: "search_new_developments",
     title: "Search new-build projects",
     description:
-      "Search new-build developments (projects) in Spain with their price range and number of available units. Returns a link to the project page on wesellhomes.es.",
+      "Search new-build developments (projects) in Spain with their price range and number of available units. Filters for walking distance to the beach and sea views; sort by price, availability or fastest selling. Returns a link to the project page on wesellhomes.es.",
     inputSchema: {
       type: "object",
       properties: {
@@ -300,7 +334,9 @@ const TOOLS = [
           minimum: 0,
           description: "Only projects with at least one available unit with this many bedrooms",
         },
-        sort: { type: "string", enum: ["price_asc", "price_desc", "most_available"], default: "price_asc", description: "Sort order: lowest starting price first (default), highest first, or most available units first" },
+        walk_to_beach: { type: "boolean", description: "true = only projects with a measured walking route to the beach that is rated good or walkable (also on the way back, uphill)" },
+        sea_view: { type: "boolean", description: "true = only projects with at least one available unit with (partial) sea view" },
+        sort: { type: "string", enum: ["price_asc", "price_desc", "most_available", "fastest_selling"], default: "price_asc", description: "Sort order: lowest starting price first (default), highest first, most available units first, or fastest selling (most units net sold in the last 28 days)" },
         limit: { type: "integer", minimum: 1, maximum: MAX_LIMIT, default: 10, description: "Number of projects to return (page size)" },
         offset: { type: "integer", minimum: 0, default: 0, description: "Number of projects to skip; use next_offset from the previous page" },
       },
@@ -372,6 +408,60 @@ const TOOLS = [
         price: { type: "number", description: "Purchase price in EUR (overrides the listing price)" },
         province: { type: "string", enum: ["Málaga", "Cádiz", "Alicante", "Murcia", "Almería", "Granada"], description: "Province of the home; sets the regional transfer tax. Not needed when a reference is given." },
         new_build: { type: "boolean", description: "true for a new home bought from the developer (VAT + AJD), false for resale (ITP)" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "search_opportunities",
+    title: "Search opportunities (homes priced below similar homes)",
+    description:
+      "Find homes whose asking price per m² is clearly below the average of similar homes nearby (same type, pool, bedrooms and size, in the same neighbourhood or town), the 'Opportunities' of wesellhomes.es. Sorted by the biggest difference first. A comparison with asking prices, not a valuation.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        location: LISTING_FILTERS.location,
+        province: LISTING_FILTERS.province,
+        min_price: LISTING_FILTERS.min_price,
+        max_price: LISTING_FILTERS.max_price,
+        home_type: { type: "string", enum: ["apartment", "penthouse", "townhouse", "villa"], description: "Kind of home: apartment, penthouse, townhouse (semi-detached or terraced) or villa (a finca counts as villa)" },
+        min_bedrooms: { type: "integer", minimum: 0, description: "Minimum number of bedrooms" },
+        top_only: { type: "boolean", description: "true = only top opportunities (the biggest differences)" },
+        limit: { type: "integer", minimum: 1, maximum: MAX_LIMIT, default: 10, description: "Number of results to return (page size)" },
+        offset: { type: "integer", minimum: 0, default: 0, description: "Number of results to skip; use next_offset from the previous page" },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "get_market_figures",
+    title: "Market figures for a town or area",
+    description:
+      "Housing market figures for a town, neighbourhood or coast in Spain from the WeSellHomes market data: homes for sale, average and median price, price per m², share with a price cut, days on market, new listings, and the monthly trend. Per segment: all homes, apartments, houses and new build.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        location: { type: "string", description: "Town, neighbourhood or coast, e.g. 'Marbella', 'Nueva Andalucía', 'Costa Blanca'" },
+        segment: { type: "string", enum: ["all", "apartment", "house", "new_build"], description: "Which homes: all (default), apartments, houses or new build" },
+      },
+      required: ["location"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "estimate_modular_build",
+    title: "Estimate the cost of building a modular home",
+    description:
+      "Indicative price range for building a modular home on a plot on the Costa del Sol or Costa Blanca, including VAT: the house, its footprint with terrace, the garden, an optional pool and fixed costs. Give a plot reference (residential plots only) or a coast. An indication, not a quote; the town hall decides per plot how much may be built (we assume at most 25% of the plot).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        reference: { type: "string", description: "Reference of a residential plot for sale, e.g. R5123456. Sets the coast and the plot size." },
+        coast: { type: "string", enum: ["costa-del-sol", "costa-blanca"], description: "Coast, when no plot reference is given" },
+        plot_m2: { type: "number", description: "Plot size in m², when no plot reference is given (optional)" },
+        house_m2: { type: "number", minimum: 40, maximum: 1000, description: "Living area of the house in m² (default 150)" },
+        floors: { type: "integer", enum: [1, 2], description: "Number of floors: 1 (default) or 2" },
+        pool: { type: "boolean", description: "true = include a private pool" },
       },
       additionalProperties: false,
     },
@@ -716,6 +806,7 @@ export class Server {
   private site: string;
   resource: string;
   authServer: string;
+  storage: string;
   login: boolean;
   tools: typeof TOOLS;
 
@@ -724,6 +815,7 @@ export class Server {
     this.site = (cfg.siteUrl ?? "https://wesellhomes.es").replace(/\/$/, "");
     this.resource = (cfg.resourceUrl ?? "https://mcp.wesellhomes.es").replace(/\/$/, "");
     this.authServer = cfg.supabaseUrl.replace(/\/$/, "") + "/auth/v1";
+    this.storage = cfg.supabaseUrl.replace(/\/$/, "") + "/storage/v1/object/public";
     this.login = cfg.login ?? false;
     // Zonder inloggen geen account-tools en geen OAuth in de tool-beschrijving.
     this.tools = this.login
@@ -903,7 +995,11 @@ export class Server {
       } catch { /* val terug op Engels */ }
     }
     const base = this.summarizeProperty(p);
-    const [histMap, cmpMap] = await Promise.all([this.priceHistory([p.id]), this.priceComparisons([p.id])]);
+    const [histMap, cmpMap, plotCmp] = await Promise.all([
+      this.priceHistory([p.id]),
+      this.priceComparisons([p.id]),
+      p.property_type === "Plot" ? this.plotComparison(p.id) : Promise.resolve(undefined),
+    ]);
     const history = histMap.get(p.id) ?? [];
     const pics = (Array.isArray(p.pictures) ? p.pictures : []).map((x: Row) => x?.url).filter(Boolean);
     return {
@@ -919,6 +1015,9 @@ export class Server {
       price_history: history.length ? history : undefined,
       price_per_m2_eur: num(p.built_m2) && money(p.price) ? Math.round(money(p.price)! / num(p.built_m2)!) : undefined,
       price_comparison: cmpMap.get(p.id),
+      plot_price_comparison: plotCmp,
+      modular_build_hint: p.property_type === "Plot" && (p.subtypes ?? []).includes("Residential Plot") && ["Málaga", "Cádiz", "Alicante"].includes(p.province)
+        ? "This is a residential plot: use estimate_modular_build with this reference for the cost of building a home on it." : undefined,
       how_to_contact: "Request info or a viewing via the url (wesellhomes.es).",
     };
   }
@@ -1059,6 +1158,308 @@ export class Server {
     } catch {
       return undefined;
     }
+  }
+
+  // ------------------------------------------------------- nieuwbouwfilters, kansen, markt, modulair
+
+  /** Alle rijen van een view, in pagina's van 1000 (hooguit max rijen). */
+  private async all(path: string, params: [string, string][], max = 30000): Promise<Row[]> {
+    const out: Row[] = [];
+    for (let off = 0; off < max; off += 1000) {
+      const { rows } = await this.db.get(path, [...params, ["limit", "1000"], ["offset", String(off)]]);
+      out.push(...rows);
+      if (rows.length < 1000) break;
+    }
+    return out;
+  }
+
+  private async devIdsWithAvailableUnits(extra?: [string, string]): Promise<Set<string>> {
+    const rows = await this.all("web_project_units", [["select", "development_id"], ["is_available", "eq.true"], ...(extra ? [extra] : []), ["order", "id.asc"]]);
+    return new Set(rows.map((x) => x.development_id));
+  }
+
+  /** Projecten met een gemeten looproute naar het strand met oordeel goed of loopbaar (ook terug, bergop). */
+  private async devIdsWalkToBeach(): Promise<Set<string>> {
+    const rows = await this.all("web_project_ligging", [["select", "development_id"], ["oordeel", "in.(goed,loopbaar)"], ["order", "development_id.asc"]]);
+    return new Set(rows.map((x) => x.development_id));
+  }
+
+  /** Projecten met minstens één vrije unit met (gedeeltelijk) zeezicht. */
+  private async devIdsSeaView(): Promise<Set<string>> {
+    const [zee, units] = await Promise.all([
+      this.all("web_unit_zeezicht", [["select", "unit_id"], ["zeezicht", "in.(ja,gedeeltelijk)"], ["order", "unit_id.asc"]]),
+      this.all("web_project_units", [["select", "id,development_id"], ["is_available", "eq.true"], ["order", "id.asc"]]),
+    ]);
+    const z = new Set(zee.map((x) => x.unit_id));
+    return new Set(units.filter((u) => z.has(u.id)).map((u) => u.development_id));
+  }
+
+  /**
+   * Netto van de markt in 28 dagen per project, met de regel van de Nieuwbouwmonitor: markt_weg nu min markt_weg
+   * op (of vlak voor) 28 dagen eerder, nooit negatief. Projecten zonder stand van toen ontbreken.
+   */
+  async salesLast28(ids: string[]): Promise<Map<string, number>> {
+    const out = new Map<string, number>();
+    if (!ids.length) return out;
+    try {
+      const { rows: last } = await this.db.get("web_project_verloop", [["select", "dag"], ["order", "dag.desc"], ["limit", "1"]]);
+      if (!last.length) return out;
+      const nu = String(last[0].dag).slice(0, 10);
+      const toen = new Date(new Date(nu + "T12:00:00Z").getTime() - 28 * 86400000).toISOString().slice(0, 10);
+      const van = new Date(new Date(toen + "T12:00:00Z").getTime() - 7 * 86400000).toISOString().slice(0, 10);
+      const want = new Set(ids);
+      const rows = await this.all("web_project_verloop", [
+        ["select", "development_id,dag,gereserveerd,verkocht,markt_weg"],
+        ["or", `(dag.eq.${nu},and(dag.gte.${van},dag.lte.${toen}))`],
+        ["order", "id.asc"],
+      ], 40000);
+      const nuM = new Map<string, number>(), toenM = new Map<string, { dag: string; m: number }>();
+      for (const r of rows) {
+        if (!want.has(r.development_id)) continue;
+        const m = r.markt_weg == null ? Number(r.gereserveerd) + Number(r.verkocht) : Number(r.markt_weg);
+        const dag = String(r.dag).slice(0, 10);
+        if (dag === nu) nuM.set(r.development_id, m);
+        else {
+          const prev = toenM.get(r.development_id);
+          if (!prev || dag > prev.dag) toenM.set(r.development_id, { dag, m });
+        }
+      }
+      for (const [id, m] of nuM) { const t = toenM.get(id); if (t) out.set(id, Math.max(0, m - t.m)); }
+    } catch { /* zonder verloop geen snelheid */ }
+    return out;
+  }
+
+  async searchOpportunities(a: Row) {
+    checkFilters(a);
+    const limit = clampInt(a.limit, 10, 1, MAX_LIMIT);
+    const offset = clampInt(a.offset, 0, 0, 5000);
+    const soort: Record<string, string> = { apartment: "appartement", penthouse: "penthouse", townhouse: "geschakeld", villa: "villa" };
+    if (a.home_type !== undefined && !soort[a.home_type])
+      throw new ToolError("home_type must be one of: apartment, penthouse, townhouse, villa.", "invalid_argument", { field: "home_type" });
+    const kp: [string, string][] = [["select", "property_id,pct_onder,gem_m2,m2_prijs,groep_n,groep_plaats,is_topkans"], [a.top_only === true ? "is_topkans" : "is_kans", "eq.true"], ["order", "property_id.asc"]];
+    if (a.home_type) kp.push(["vergelijk_soort", "eq." + soort[a.home_type]]);
+    const minBed = num(a.min_bedrooms);
+    if (minBed !== undefined) kp.push(["slaapkamers", "gte." + Math.floor(minBed)]);
+    const kansen = await this.all("web_kansen", kp, 10000);
+    const byId = new Map(kansen.map((k) => [k.property_id, k]));
+    const ids = [...byId.keys()];
+    const wp: [string, string][] = [["select", "id," + LIST_FIELDS]];
+    if (typeof a.location === "string" && a.location.trim()) {
+      const pat = likePattern(a.location);
+      if (pat) { const q = quoteValue(pat); wp.push(["or", `(location.ilike.${q},sublocation.ilike.${q})`]); }
+    }
+    if (typeof a.province === "string" && a.province.trim()) { const pat = likePattern(a.province); if (pat) wp.push(["province", "ilike." + pat]); }
+    const minP = num(a.min_price), maxP = num(a.max_price);
+    if (minP !== undefined) wp.push(["price", "gte." + minP]);
+    if (maxP !== undefined) wp.push(["price", "lte." + maxP]);
+    const batches: string[][] = [];
+    for (let i = 0; i < ids.length; i += 120) batches.push(ids.slice(i, i + 120));
+    const homes = (await Promise.all(batches.map((b) => this.db.get("web_woningen", [...wp, ["id", `in.(${b.join(",")})`]]).then((r) => r.rows)))).flat();
+    homes.sort((x, y) => Number(byId.get(y.id)?.pct_onder ?? 0) - Number(byId.get(x.id)?.pct_onder ?? 0));
+    const pg = homes.slice(offset, offset + limit);
+    const cmp = await this.priceComparisons(pg.map((h) => h.id));
+    const results = pg.map((h) => ({ ...this.summarizeProperty(h), price_comparison: cmp.get(h.id) }));
+    return {
+      ...page(homes.length, offset, results.length),
+      currency: "EUR",
+      retrieved_at: new Date().toISOString(),
+      results,
+      note: results.length
+        ? "Each home's price_comparison shows how much below similar homes nearby it is priced. A comparison with asking prices, not a valuation. Show each result's url."
+        : "No opportunities match these filters right now. Try a wider price range or another location.",
+    };
+  }
+
+  async marketFigures(a: Row) {
+    const q = typeof a.location === "string" ? a.location.trim() : "";
+    const pat = likePattern(q);
+    if (!pat) throw new ToolError("Give a town, neighbourhood or coast in location.", "invalid_argument", { field: "location" });
+    const segMap: Record<string, string> = { all: "alle", apartment: "appartement", house: "huis", new_build: "nieuwbouw" };
+    const seg = segMap[a.segment ?? "all"];
+    if (!seg) throw new ToolError("segment must be one of: all, apartment, house, new_build.", "invalid_argument", { field: "segment" });
+    const qv = quoteValue(pat);
+    const { rows: places } = await this.db.get("web_plaatsen", [
+      ["select", "id,kind,name_en,province,woningen"],
+      ["or", `(name_en.ilike.${qv},name_nl.ilike.${qv},name_es.ilike.${qv},name_de.ilike.${qv})`],
+      ["order", "woningen.desc.nullslast"],
+      ["limit", "10"],
+    ]);
+    if (!places.length) throw new ToolError(`No market figures for '${q}'. Use list_locations to see the towns we cover.`, "not_found");
+    const strip = (x: string) => x.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+    const place = places.find((p) => strip(p.name_en ?? "") === strip(q)) ?? places[0];
+    const { rows } = await this.db.get("web_marktcijfers", [
+      ["select", "month,segment,active,median_price,median_eur_m2,avg_price,avg_eur_m2,pct_reduced,new_listings,removed,price_drops,median_days_on_market,projects,units_available,measured_on"],
+      ["place_id", "eq." + place.id],
+      ["order", "month.asc"],
+      ["limit", "200"],
+    ]);
+    if (!rows.length) throw new ToolError(`No market figures for ${place.name_en} yet.`, "not_found");
+    const mine = rows.filter((r) => r.segment === seg);
+    const last = mine[mine.length - 1];
+    if (!last) throw new ToolError(`No figures for segment ${a.segment} in ${place.name_en}.`, "not_found");
+    const kinds: Record<string, string> = { municipality: "town", area: "neighbourhood", part: "part of a coast", region: "coast" };
+    const lastMonth = String(last.month).slice(0, 7);
+    const other: Row = {};
+    for (const [en, nl] of Object.entries(segMap)) {
+      if (nl === seg) continue;
+      const r = rows.filter((x) => x.segment === nl && String(x.month).slice(0, 7) === lastMonth)[0];
+      if (r) other[en] = { homes_for_sale: num(r.active), average_price_eur: money(r.avg_price), median_price_eur: money(r.median_price), median_price_per_m2_eur: num(r.median_eur_m2) };
+    }
+    const out: Row = {
+      place: place.name_en,
+      place_type: kinds[place.kind] ?? place.kind,
+      segment: a.segment ?? "all",
+      month: lastMonth,
+      measured_on: last.measured_on ? String(last.measured_on).slice(0, 10) : undefined,
+      homes_for_sale: num(last.active),
+      average_price_eur: money(last.avg_price),
+      median_price_eur: money(last.median_price),
+      average_price_per_m2_eur: num(last.avg_eur_m2),
+      median_price_per_m2_eur: num(last.median_eur_m2),
+      pct_with_price_cut: num(last.pct_reduced),
+      median_days_on_market: num(last.median_days_on_market),
+      new_listings_this_month: num(last.new_listings),
+      removed_this_month: num(last.removed),
+      price_cuts_this_month: num(last.price_drops),
+      new_build_projects: num(last.projects),
+      new_build_units_available: num(last.units_available),
+      trend: mine.map((r) => ({ month: String(r.month).slice(0, 7), homes_for_sale: num(r.active), median_price_eur: money(r.median_price), median_price_per_m2_eur: num(r.median_eur_m2), pct_with_price_cut: num(r.pct_reduced) })),
+      other_segments: Object.keys(other).length ? other : undefined,
+      note: "Asking prices of homes for sale, measured by WeSellHomes. The current month is still running. Measurement started in September 2026, so the trend is short.",
+    };
+    for (const k of Object.keys(out)) if (out[k] === undefined || out[k] === null) delete out[k];
+    return out;
+  }
+
+  async modularBuild(a: Row) {
+    let coast: string | undefined = typeof a.coast === "string" ? a.coast : undefined;
+    let plot = num(a.plot_m2);
+    let reference: string | undefined, url: string | undefined;
+    if (a.reference) {
+      const ref = normRef(a.reference);
+      const { rows } = await this.db.get("web_woningen", [["select", "reference,province,property_type,subtypes,plot_m2"], ["reference", "eq." + ref], ["limit", "1"]]);
+      if (!rows.length) throw new ToolError(`No active listing with reference ${ref}.`, "not_found");
+      const w = rows[0];
+      if (w.property_type !== "Plot" || !(w.subtypes ?? []).includes("Residential Plot"))
+        throw new ToolError(`${ref} is not a residential plot. The modular build estimate is only for residential plots.`, "invalid_argument", { field: "reference" });
+      coast = ["Málaga", "Cádiz"].includes(w.province) ? "costa-del-sol" : w.province === "Alicante" ? "costa-blanca" : undefined;
+      if (!coast) throw new ToolError(`We only estimate modular builds on the Costa del Sol and Costa Blanca; ${ref} is in ${w.province}.`, "invalid_argument");
+      plot = num(w.plot_m2);
+      reference = ref;
+      url = this.propertyUrl(ref);
+    }
+    if (coast !== "costa-del-sol" && coast !== "costa-blanca")
+      throw new ToolError("Give a plot reference or coast: costa-del-sol or costa-blanca.", "invalid_argument", { field: "coast" });
+    if (plot !== undefined && plot < 160)
+      throw new ToolError(`A plot of ${plot} m² is too small: even the smallest house (40 m²) needs a plot of at least 160 m² at 25% coverage.`, "invalid_argument", { field: "plot_m2" });
+    const { rows: tr } = await this.db.get("web_modulair_tarieven", [["select", "kust,woning_m2_laag,woning_m2_hoog,grondvlak_m2,terras_pct,tuin_m2,tuin_max_m2,zwembad,vast"], ["kust", "eq." + coast]]);
+    if (!tr.length) throw new ToolError("The modular build calculator is not available for this coast yet.", "unavailable");
+    const t = tr[0];
+    const T = (k: string) => Number(t[k]);
+    const floors = a.floors === 2 ? 2 : 1;
+    const maxFoot = plot !== undefined ? plot * 0.25 : undefined;
+    let m2 = num(a.house_m2);
+    if (m2 === undefined) m2 = maxFoot !== undefined ? Math.max(40, Math.min(150, Math.floor(maxFoot / 10) * 10)) : 150;
+    m2 = Math.min(1000, Math.max(40, Math.round(m2)));
+    const foot = m2 / floors;
+    const open = plot === undefined ? 0 : Math.min(Math.max(0, plot - foot * (1 + T("terras_pct"))), T("tuin_max_m2"));
+    const rest = foot * T("grondvlak_m2") + open * T("tuin_m2") + (a.pool === true ? T("zwembad") : 0) + T("vast");
+    const round = (n: number) => Math.round(n / 1000) * 1000;
+    const out: Row = {
+      kind: "modular_build",
+      coast,
+      reference,
+      url,
+      plot_m2: plot,
+      house_m2: m2,
+      floors,
+      footprint_m2: Math.round(foot),
+      pool: a.pool === true,
+      low_eur: round(m2 * T("woning_m2_laag") + rest),
+      high_eur: round(m2 * T("woning_m2_hoog") + rest),
+      too_big_for_plot: maxFoot !== undefined ? foot > maxFoot : undefined,
+      max_footprint_m2: maxFoot !== undefined ? Math.floor(maxFoot) : undefined,
+      partner: "WeSellHomes guides the purchase of the plot and the build with its modular building partner C&R Housing & Living.",
+      more_info_url: this.site + "/en/modular-homes-spain/?" + UTM,
+      note: "Indicative range including VAT for house, footprint with terrace, garden, optional pool and fixed costs; excludes the plot itself. Not a quote. We assume at most 25% of the plot is built on; the town hall decides per plot.",
+    };
+    for (const k of Object.keys(out)) if (out[k] === undefined) delete out[k];
+    return out;
+  }
+
+  /** Bouwgrond: prijs per m² perceel tegen vergelijkbare percelen (web_grond_vergelijking), zoals op de site. */
+  async plotComparison(id: string): Promise<Row | undefined> {
+    try {
+      const { rows } = await this.db.get("web_grond_vergelijking", [["select", "grondsoort,groep_plaats,groep_niveau,groep_n,m2_prijs,gem_m2,pct_onder,perceel_van,perceel_tot"], ["property_id", "eq." + id], ["limit", "1"]]);
+      const r = rows[0];
+      if (!r) return undefined;
+      const m2 = num(r.m2_prijs), gem = num(r.gem_m2), onder = num(r.pct_onder);
+      if (!m2 || !gem || onder === undefined || onder > 50 || onder < -100) return undefined;
+      let place: string | undefined;
+      try { const { rows: pl } = await this.db.get("web_plaatsen", [["select", "name_en"], ["id", "eq." + r.groep_plaats]]); place = pl[0]?.name_en; } catch { /* */ }
+      const pct = -Math.round(onder);
+      return {
+        plot_price_per_m2_eur: Math.round(m2),
+        comparable_average_per_m2_eur: Math.round(gem),
+        difference_pct: pct,
+        verdict: Math.abs(pct) < 10 ? "around_average" : pct < 0 ? "below_average" : "above_average",
+        comparable_plots: num(r.groep_n),
+        land_type: r.grondsoort === "bouwgrond" ? "building_plot" : "rural_land",
+        compared_within: place,
+        plot_size_range_m2: [num(r.perceel_van), num(r.perceel_tot)],
+        note: "Price per m² of plot against similar plots nearby. A comparison with asking prices, not a valuation.",
+      };
+    } catch { return undefined; }
+  }
+
+  /** Extra gegevens van een nieuwbouwproject: ligging, afstanden, betaling, makers, feiten, zeezicht en plattegronden per unit. */
+  async developmentDetails(d: Row, unitIds: string[]): Promise<{ details: Row; perUnit: Map<string, Row> }> {
+    const id = d.id;
+    const safe = <T,>(p: Promise<T>, dflt: T) => p.catch(() => dflt);
+    const empty = { rows: [] as Row[] };
+    const [afst, vlieg, lig, bet, makers, feiten, zee, plans] = await Promise.all([
+      safe(this.db.get("web_project_afstanden", [["select", "kind,name,km"], ["development_id", "eq." + id], ["limit", "50"]]), empty),
+      safe(this.db.get("web_project_vliegvelden", [["select", "name,iata,km"], ["development_id", "eq." + id], ["order", "km.asc"], ["limit", "5"]]), empty),
+      safe(this.db.get("web_project_ligging", [["select", "kust_m,strand_naam,heen_min,terug_min,stijgen_terug_m,route_m,oordeel"], ["development_id", "eq." + id], ["limit", "1"]]), empty),
+      safe(this.db.get("web_project_betaling", [["select", "reservation_fee,pay_contract_pct,pay_construction_pct,pay_completion_pct"], ["id", "eq." + id], ["limit", "1"]]), empty),
+      safe(this.db.get("web_project_makers", [["select", "ontwikkelaar,architect"], ["development_id", "eq." + id], ["limit", "1"]]), empty),
+      safe(this.db.get("web_project_feiten", [["select", "totaal,vergunning,start_kwartaal,start_jaar,doorverkoop"], ["id", "eq." + id], ["limit", "1"]]), empty),
+      unitIds.length ? safe(this.db.get("web_unit_zeezicht", [["select", "unit_id,zeezicht"], ["unit_id", `in.(${unitIds.slice(0, 120).join(",")})`]]), empty) : Promise.resolve(empty),
+      safe(this.db.get("web_unit_plattegronden", [["select", "unit_id,pad_groot,eigen"], ["development_id", "eq." + id], ["limit", "500"]]), empty),
+    ]);
+    const details: Row = {};
+    const nearby: Row = {};
+    for (const x of afst.rows) nearby[x.kind] = { name: x.name ?? undefined, km: num(x.km) };
+    if (Object.keys(nearby).length) details.distances_km = nearby;
+    if (vlieg.rows.length) details.airports = vlieg.rows.map((x) => ({ name: x.name, iata: x.iata ?? undefined, km: num(x.km) }));
+    const l = lig.rows[0];
+    if (l) {
+      const walk: Row = { straight_line_to_coast_m: num(l.kust_m) };
+      if (l.oordeel) Object.assign(walk, {
+        beach: l.strand_naam ?? undefined, walk_there_min: num(l.heen_min), walk_back_min: num(l.terug_min),
+        climb_back_m: num(l.stijgen_terug_m), route_m: num(l.route_m),
+        verdict: l.oordeel === "goed" ? "good" : l.oordeel === "loopbaar" ? "walkable" : "not_walkable",
+      });
+      for (const k of Object.keys(walk)) if (walk[k] === undefined) delete walk[k];
+      details.beach_walk = walk;
+    }
+    const b = bet.rows[0];
+    if (b && (b.reservation_fee || b.pay_contract_pct || b.pay_construction_pct || b.pay_completion_pct)) {
+      details.payment_plan = { reservation_fee_eur: money(b.reservation_fee), on_contract_pct: num(b.pay_contract_pct), during_construction_pct: num(b.pay_construction_pct), on_completion_pct: num(b.pay_completion_pct) };
+    }
+    const m = makers.rows[0];
+    if (m && (m.ontwikkelaar || (m.architect ?? []).length)) details.makers = { developer: m.ontwikkelaar ?? undefined, architects: (m.architect ?? []).length ? m.architect : undefined };
+    const f = feiten.rows[0];
+    if (f) {
+      if (f.vergunning !== null && f.vergunning !== undefined) details.building_licence = f.vergunning === true;
+      if (f.start_jaar) details.construction_start = (f.start_kwartaal ? `Q${f.start_kwartaal} ` : "") + f.start_jaar;
+      if (f.doorverkoop === true) details.resale_by_owner = true;
+    }
+    if (d.key_ready === true) details.key_ready = true;
+    const perUnit = new Map<string, Row>();
+    for (const z of zee.rows) perUnit.set(z.unit_id, { ...(perUnit.get(z.unit_id) ?? {}), sea_view: z.zeezicht === "ja" ? "yes" : z.zeezicht === "gedeeltelijk" ? "partial" : undefined });
+    for (const p of plans.rows) if (p.pad_groot) perUnit.set(p.unit_id, { ...(perUnit.get(p.unit_id) ?? {}), floor_plan: `${this.storage}/plattegronden-web/${p.pad_groot}`, floor_plan_is_own: p.eigen === true ? true : undefined });
+    return { details, perUnit };
   }
 
   async compareProperties(a: Row) {
@@ -1412,8 +1813,8 @@ export class Server {
 
   async searchDevelopments(a: Row) {
     checkFilters(a);
-    if (a.sort !== undefined && !["price_asc", "price_desc", "most_available"].includes(a.sort))
-      throw new ToolError("sort must be one of: price_asc, price_desc, most_available.", "invalid_argument", { field: "sort" });
+    if (a.sort !== undefined && !["price_asc", "price_desc", "most_available", "fastest_selling"].includes(a.sort))
+      throw new ToolError("sort must be one of: price_asc, price_desc, most_available, fastest_selling.", "invalid_argument", { field: "sort" });
     const limit = clampInt(a.limit, 10, 1, MAX_LIMIT);
     const offset = clampInt(a.offset, 0, 0, 5000);
     const minBed = num(a.min_bedrooms);
@@ -1437,43 +1838,46 @@ export class Server {
     if (minP !== undefined) params.push(["price_max", "gte." + minP]);
     if (maxP !== undefined) params.push(["price_min", "lte." + maxP]);
     params.push(["units_available", "gt.0"]);
-    if (minBed !== undefined) {
-      // Views hebben geen relaties voor PostgREST: zoek eerst de projecten met zo'n vrije unit.
-      const ids = new Set<string>();
-      for (let off = 0; off < 30000; off += 1000) {
-        const { rows: u } = await this.db.get("web_project_units", [
-          ["select", "development_id"],
-          ["is_available", "eq.true"],
-          ["bedrooms", "gte." + Math.floor(minBed)],
-          ["order", "id.asc"],
-          ["limit", "1000"],
-          ["offset", String(off)],
-        ]);
-        for (const x of u) ids.add(x.development_id);
-        if (u.length < 1000) break;
-      }
-      // Eerst alle projecten die aan de andere filters voldoen (alleen id), dan doorsnede.
+    // Filters die in andere views staan (vrije units, looproute, zeezicht) en de sortering op verkoopsnelheid gaan
+    // via een lijst kandidaten: eerst alle projecten die aan de gewone filters voldoen, dan de doorsnede.
+    const sets: Set<string>[] = [];
+    if (minBed !== undefined) sets.push(await this.devIdsWithAvailableUnits(["bedrooms", "gte." + Math.floor(minBed)]));
+    if (a.walk_to_beach === true) sets.push(await this.devIdsWalkToBeach());
+    if (a.sea_view === true) sets.push(await this.devIdsSeaView());
+    const fastest = a.sort === "fastest_selling";
+    if (sets.length || fastest) {
       const order0 =
         a.sort === "price_desc" ? "price_min.desc.nullslast" : a.sort === "most_available" ? "units_available.desc" : "price_min.asc.nullslast";
       const { rows: cand } = await this.db.get("web_projecten", [
-        ["select", "id"],
+        ["select", "id,units_available"],
         ...params.filter(([k]) => k !== "select"),
         ["order", order0 + ",reference.asc"],
         ["limit", "2000"],
       ]);
-      const match = cand.map((r) => r.id as string).filter((i) => ids.has(i));
+      let match = cand.filter((r) => sets.every((st) => st.has(r.id))).map((r) => r.id as string);
+      let sales = new Map<string, number>();
+      if (fastest) {
+        sales = await this.salesLast28(match);
+        const avail = new Map(cand.map((r) => [r.id as string, Number(r.units_available) || 0]));
+        match = [...match].sort((x, y) => (sales.get(y) ?? -1) - (sales.get(x) ?? -1) || (avail.get(y)! - avail.get(x)!));
+      }
       const pg = match.slice(offset, offset + limit);
       if (!pg.length)
-        return { ...page(match.length, offset, 0), currency: "EUR", retrieved_at: new Date().toISOString(), results: [], note: "No new-build projects with available units with that many bedrooms here. Try fewer bedrooms or another location." };
+        return { ...page(match.length, offset, 0), currency: "EUR", retrieved_at: new Date().toISOString(), results: [], note: "No new-build projects match all these filters here. Try fewer filters or another location." };
       const { rows: det } = await this.db.get("web_projecten", [["select", select], ["id", `in.(${pg.join(",")})`]]);
       const byId = new Map(det.map((r) => [r.id, r]));
-      const results = pg.map((i) => byId.get(i)).filter(Boolean).map((d: Row) => this.summarizeDevelopment(d, d.cover_url));
+      const results = pg.map((i) => byId.get(i)).filter(Boolean).map((d: Row) => {
+        const o = this.summarizeDevelopment(d, d.cover_url);
+        if (fastest && sales.has(d.id)) o.sold_last_28_days = sales.get(d.id);
+        return o;
+      });
       return {
         ...page(match.length, offset, results.length),
         currency: "EUR",
         retrieved_at: new Date().toISOString(),
         results,
-        note: "Show each project's url: the project page on wesellhomes.es has the full price list, floor plans and a contact form.",
+        note: (fastest ? "sold_last_28_days is net: units that left the market minus units that came back. " : "") +
+          "Show each project's url: the project page on wesellhomes.es has the full price list, floor plans and a contact form.",
       };
     }
     const order =
@@ -1516,25 +1920,26 @@ export class Server {
   async getDevelopment(a: Row) {
     const ref = normRef(a.reference);
     const { rows } = await this.db.get("web_projecten", [
-      ["select", "id,reference,name,province,area,location,units_total,units_available,price_min,price_max,price_list_updated_at,completion_label,cover_url,fotos"],
+      ["select", "id,reference,name,province,area,location,units_total,units_available,price_min,price_max,price_list_updated_at,completion_label,cover_url,fotos,key_ready"],
       ["reference", "eq." + ref],
       ["limit", "1"],
     ]);
     if (!rows.length) throw new ToolError(`No active new-build project with reference ${ref}.`, "not_found");
     const d = rows[0];
     const { rows: units } = await this.db.get("web_project_units", [
-      ["select", "block_name,unit_name,floor_name,property_type,sub_type,bedrooms,bathrooms,internal_m2,terrace_m2,garden_m2,price"],
+      ["select", "id,block_name,unit_name,floor_name,property_type,sub_type,bedrooms,bathrooms,internal_m2,terrace_m2,garden_m2,price"],
       ["development_id", "eq." + d.id],
       ["is_available", "eq.true"],
       ["order", "price.asc.nullslast"],
       ["limit", "60"],
     ]);
     const photos: string[] = Array.isArray(d.fotos) ? d.fotos.slice(0, 8) : d.cover_url ? [d.cover_url] : [];
-    const availability = await this.developmentAvailability(d.id);
+    const [availability, extra] = await Promise.all([this.developmentAvailability(d.id), this.developmentDetails(d, units.map((u) => u.id))]);
     return {
       ...this.summarizeDevelopment(d, photos[0]),
       photos,
       availability,
+      ...extra.details,
       available_units: units.map((u) => {
         const o: Row = {
           unit: [u.block_name, u.unit_name].filter(Boolean).join(" ") || undefined,
@@ -1546,6 +1951,7 @@ export class Server {
           terrace_m2: num(u.terrace_m2) || undefined,
           garden_m2: num(u.garden_m2) || undefined,
           price_eur: money(u.price),
+          ...(extra.perUnit.get(u.id) ?? {}),
         };
         for (const k of Object.keys(o)) if (o[k] === undefined) delete o[k];
         return o;
@@ -1728,6 +2134,9 @@ export class Server {
       case "compare_properties": return this.compareProperties(args);
       case "get_properties": return this.getProperties(args);
       case "estimate_buying_costs": return this.buyingCosts(args);
+      case "search_opportunities": return this.searchOpportunities(args);
+      case "get_market_figures": return this.marketFigures(args);
+      case "estimate_modular_build": return this.modularBuild(args);
       case "search": return this.search(args);
       case "fetch": return this.fetchDoc(args);
       default: throw new ToolError(`Unknown tool: ${name}`);
@@ -1920,6 +2329,9 @@ const REST_ROUTES: { path: string; tool: string; param?: string }[] = [
   { path: "/compare", tool: "compare_properties" },
   { path: "/buying-costs", tool: "estimate_buying_costs" },
   { path: "/locations", tool: "list_locations" },
+  { path: "/opportunities", tool: "search_opportunities" },
+  { path: "/market", tool: "get_market_figures" },
+  { path: "/modular-build", tool: "estimate_modular_build" },
   { path: "/search", tool: "search" },
 ];
 

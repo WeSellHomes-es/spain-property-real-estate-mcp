@@ -27,13 +27,23 @@ const fakeFetch = async (url, init = {}) => {
   const data = {
     web_woningen: [{ id: "x", reference: "R5288821", property_type: "Apartment", subtypes: ["Penthouse"], province: "Málaga", location: "Marbella", price: "999000.00", original_price: "1100000", bedrooms: 3, bathrooms: 3, built_m2: "170.00", pool: "1", is_eigen: true, is_new_development: false, cover_url: "https://cdn/1.jpg", pictures: [{ url: "https://cdn/1.jpg" }], description: "Nice", first_seen_at: "2026-11-01T00:00:00Z" }],
     web_projecten: [{ id: "d1", reference: "R4893106", name: "Sea Essence", province: "Alicante", area: "Costa Blanca", location: "Santa Pola", units_total: 84, units_available: 2, price_min: "330000", price_max: "335000", cover_url: "https://cdn/p.jpg", fotos: ["https://cdn/p.jpg"], completion_label: "Q2 2027" }],
-    web_project_units: [{ development_id: "d1", unit_name: "1A", bedrooms: 2, price: "330000", internal_m2: "80" }],
+    web_project_units: [{ id: "u1", development_id: "d1", unit_name: "1A", bedrooms: 2, price: "330000", internal_m2: "80" }],
     web_woning_historie: [{ property_id: "x", datum: "2026-10-01", oude_prijs: "1100000", nieuwe_prijs: "999000" }],
     web_woning_omschrijvingen: [{ lang: "nl", body: "Mooi" }],
     web_kansen: [{ property_id: "x", groep_plaats: 8, groep_niveau: "gemeente", groep_n: 22, m2_prijs: "5876", gem_m2: "6885", groep_min_m2: "2679", groep_max_m2: "14335", pct_onder: "14.7", vergelijk_soort: "penthouse", zwembad: "gedeeld", slk_van: 3, slk_tot: 3, m2_van: 153, m2_tot: 187, is_kans: true, is_topkans: false }],
-    web_plaatsen: [{ id: 8, name_en: "Marbella" }],
+    web_plaatsen: [{ id: 8, kind: "municipality", name_en: "Marbella", woningen: 1500 }],
     web_project_units_alle: [...Array(2)].map(() => ({ status: "Available" })).concat([...Array(70)].map(() => ({ status: "Sold" })), [...Array(12)].map(() => ({ status: "Reserved" }))),
     web_project_verloop: [{ dag: "2026-10-01", totaal: 84, vrij: 10, gereserveerd: 10, verkocht: 64, markt_weg: 70 }, { dag: "2026-11-01", totaal: 84, vrij: 6, gereserveerd: 12, verkocht: 66, markt_weg: 74 }, { dag: "2026-12-08", totaal: 84, vrij: 2, gereserveerd: 12, verkocht: 70, markt_weg: 82 }],
+    web_project_afstanden: [{ kind: "beach", name: "Playa Lisa", km: "0.6" }, { kind: "golf", name: "Golf X", km: "4.2" }],
+    web_project_vliegvelden: [{ name: "Alicante", iata: "ALC", km: "18" }],
+    web_project_ligging: [{ kust_m: 450, strand_naam: "Playa Lisa", heen_min: "8", terug_min: "9", stijgen_terug_m: 6, route_m: 620, oordeel: "goed", development_id: "d1" }],
+    web_project_betaling: [{ reservation_fee: "6000", pay_contract_pct: "30", pay_construction_pct: "0", pay_completion_pct: "70" }],
+    web_project_makers: [{ ontwikkelaar: "Promotora Y", architect: ["Studio Z"] }],
+    web_project_feiten: [{ totaal: 84, vergunning: true, start_kwartaal: 1, start_jaar: 2026, doorverkoop: false }],
+    web_unit_zeezicht: [{ unit_id: "u1", zeezicht: "ja" }],
+    web_unit_plattegronden: [{ unit_id: "u1", pad_groot: "d1/u1-1600.webp", eigen: true }],
+    web_marktcijfers: [{ month: "2026-11-01", segment: "alle", active: 1508, median_price: 649000, median_eur_m2: 4763, avg_price: 1032000, avg_eur_m2: 5545, pct_reduced: 34.2, new_listings: 371, removed: 318, price_drops: 171, median_days_on_market: 19, measured_on: "2026-12-09" }, { month: "2026-12-01", segment: "alle", active: 1507, median_price: 650000, median_eur_m2: 4778, avg_price: 1041000, avg_eur_m2: 5607, pct_reduced: 34.4, new_listings: 79, removed: 79, price_drops: 33, median_days_on_market: 30, measured_on: "2026-12-09" }, { month: "2026-12-01", segment: "huis", active: 600, median_price: 1500000, median_eur_m2: 5200 }],
+    web_modulair_tarieven: [{ kust: "costa-del-sol", woning_m2_laag: "3247.86", woning_m2_hoog: "4102.56", grondvlak_m2: "945.3015", terras_pct: "0.3", tuin_m2: "201.9875", tuin_max_m2: "1000", zwembad: "56556.50", vast: "17690.00" }],
     web_unit_prijswijzigingen: [{ unit_name: "1A", old_price: "320000", new_price: "330000", dag: new Date().toISOString().slice(0, 10) }],
     aankoopkosten: [{ item: "itp", kind: "tax", rate: 0.07, amount: 69930, verified: true, note: "x" }, { item: "notary", kind: "estimate", rate: 0.002, amount: 1998, verified: false, note: null }],
   }[table] ?? [];
@@ -58,7 +68,7 @@ check("initialize", init.body.result?.protocolVersion === "2025-06-18" && init.b
 const note = await handler(new Request("http://x/", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) }));
 check("notification -> 202", note.status === 202);
 const list = await rpc("tools/list", {});
-check("tools/list has 16 tools", list.body.result.tools.length === 16, list.body.result.tools.map(t => t.name));
+check("tools/list has 19 tools", list.body.result.tools.length === 19, list.body.result.tools.map(t => t.name));
 const call = (name, args) => rpc("tools/call", { name, arguments: args });
 async function rpcAs(token, method, params, path = "/") {
   const res = await handler(new Request("http://x" + path, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + token }, body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) }));
@@ -67,7 +77,7 @@ async function rpcAs(token, method, params, path = "/") {
 if (!live) {
   const off = await handlerOff(new Request("http://x/", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) }));
   const offTools = (await off.json()).result.tools;
-  check("login off: 10 tools, no oauth", offTools.length === 10 && !JSON.stringify(offTools).includes("oauth2"));
+  check("login off: 13 tools, no oauth", offTools.length === 13 && !JSON.stringify(offTools).includes("oauth2"));
   const offMeta = await handlerOff(new Request("http://x/.well-known/oauth-protected-resource"));
   check("login off: no metadata", offMeta.status === 404);
   // Zonder login: account-tools vragen om inloggen.
@@ -137,6 +147,20 @@ check("get_development", !gd.body.result.isError && Array.isArray(gd.body.result
 {
   const pc = g.body.result.structuredContent.price_comparison;
   check("get_property price_comparison", pc && pc.difference_pct === -15 && pc.verdict === "below_average" && pc.compared_within === "Marbella" && pc.opportunity === "opportunity", JSON.stringify(pc));
+  const sd = gd.body.result.structuredContent;
+  check("get_development details", sd.distances_km?.beach?.km === 0.6 && sd.beach_walk?.verdict === "good" && sd.payment_plan?.on_completion_pct === 70 && sd.makers?.developer === "Promotora Y" && sd.building_licence === true && sd.available_units[0].sea_view === "yes" && sd.available_units[0].floor_plan?.endsWith("/plattegronden-web/d1/u1-1600.webp"), JSON.stringify(sd).slice(0, 600));
+  const op = await call("search_opportunities", { location: "Marbella", max_price: 2000000 });
+  check("search_opportunities", !op.body.result.isError && op.body.result.structuredContent.results.length === 1 && op.body.result.structuredContent.results[0].price_comparison?.difference_pct === -15, JSON.stringify(op.body.result).slice(0, 400));
+  const mf = await call("get_market_figures", { location: "Marbella" });
+  const ms = mf.body.result.structuredContent;
+  check("get_market_figures", !mf.body.result.isError && ms.place === "Marbella" && ms.month === "2026-12" && ms.median_price_eur === 650000 && ms.trend.length === 2 && ms.other_segments?.house?.median_price_eur === 1500000, JSON.stringify(mf.body.result).slice(0, 400));
+  const mb = await call("estimate_modular_build", { coast: "costa-del-sol", house_m2: 150, plot_m2: 1000, pool: true });
+  const mbs = mb.body.result.structuredContent;
+  check("estimate_modular_build", !mb.body.result.isError && mbs.low_eur === 866000 && mbs.high_eur === 994000 && mbs.too_big_for_plot === false, JSON.stringify(mb.body.result).slice(0, 400));
+  const mbx = await call("estimate_modular_build", { coast: "costa-tropical" });
+  check("estimate_modular_build bad coast", mbx.body.result.isError === true);
+  const fs = await call("search_new_developments", { sort: "fastest_selling", walk_to_beach: true, sea_view: true });
+  check("search_new_developments fastest + filters", !fs.body.result.isError && fs.body.result.structuredContent.results.length === 1, JSON.stringify(fs.body.result).slice(0, 400));
   const av = gd.body.result.structuredContent.availability;
   check("get_development availability", av && av.available === 2 && av.sold === 70 && av.reserved === 12 && av.units_total === 84 && av.sold_last_28_days === 8 && av.units_per_week === 2 && av.price_changes_90_days?.up === 1, JSON.stringify(av));
 }
@@ -222,7 +246,7 @@ check("server card", card.status === 200 && card.headers.get("content-type").inc
 const card2 = await handlerOff(new Request("http://x/.well-known/mcp/server-card.json"));
 check("server card on .well-known, also with login off", card2.status === 200 && (await card2.json()).remotes.length === 1);
 const oa = await (await handler(new Request("http://x/openapi.json"))).json();
-check("openapi 3.1 with 9 paths", oa.openapi === "3.1.0" && Object.keys(oa.paths).length === 9 && oa.servers[0].url === "https://mcp.wesellhomes.es/api", Object.keys(oa.paths));
+check("openapi 3.1 with 12 paths", oa.openapi === "3.1.0" && Object.keys(oa.paths).length === 12 && oa.servers[0].url === "https://mcp.wesellhomes.es/api", Object.keys(oa.paths));
 check("openapi has no account tools", !JSON.stringify(oa).includes("request_viewing") && !JSON.stringify(oa).includes("save_home"));
 const api = async (q, ua = "") => { const r = await handler(new Request("http://x/functions/v1/woningzoeker-mcp/api" + q, { headers: { "user-agent": ua } })); return { status: r.status, headers: r.headers, body: await r.json() }; };
 const a1 = await api("/properties?location=Marbella&max_price=1500000&pool=true&features=Views:%20Sea,Pool:%20Private&client=my-agent");
