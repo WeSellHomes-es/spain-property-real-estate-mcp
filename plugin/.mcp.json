@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "wesellhomes": {
+      "type": "http",
+      "url": "https://mcp.wesellhomes.es"
+    }
+  }
+}

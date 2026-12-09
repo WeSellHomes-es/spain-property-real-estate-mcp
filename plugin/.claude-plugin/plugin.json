@@ -1,0 +1,24 @@
+{
+  "name": "wesellhomes",
+  "displayName": "WeSellHomes Spain Property Search",
+  "version": "0.7.0",
+  "description": "Search homes, villas, apartments, plots and new-build projects for sale in Spain (Costa del Sol, Costa Blanca, Murcia, Almería, Granada) from the WeSellHomes database, compare them, see market figures and homes priced below similar homes, estimate buying and modular build costs, and save homes or request a viewing with your WeSellHomes account.",
+  "author": {
+    "name": "WeSellHomes",
+    "url": "https://wesellhomes.es"
+  },
+  "homepage": "https://wesellhomes.es",
+  "repository": "https://github.com/WeSellHomes-es/spain-property-real-estate-mcp",
+  "license": "MIT",
+  "privacyPolicyUrl": "https://wesellhomes.es/en/privacy-policy/",
+  "keywords": [
+    "spain",
+    "real-estate",
+    "property",
+    "homes-for-sale",
+    "new-build",
+    "costa-del-sol",
+    "costa-blanca",
+    "buying-costs"
+  ]
+}
