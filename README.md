@@ -8,6 +8,10 @@ An MCP server that lets ChatGPT, Claude and other AI assistants search homes, vi
 - **REST:** `https://mcp.wesellhomes.es/api/*`, described in [`/openapi.json`](https://mcp.wesellhomes.es/openapi.json)
 - **Server card:** [`/server-card`](https://mcp.wesellhomes.es/server-card)
 
+## Plugin
+
+The [`plugin/`](plugin/) folder is a plugin for Claude (chat, Cowork and Claude Code) that bundles this connector with two skills: searching homes in Spain and how buying in Spain works. In Claude Code: `/plugin marketplace add WeSellHomes-es/spain-property-real-estate-mcp`, then `/plugin install wesellhomes@wesellhomes`.
+
 ## Tools
 
 | Tool | What it does |

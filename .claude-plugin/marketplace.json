@@ -1,0 +1,15 @@
+{
+  "name": "wesellhomes",
+  "description": "WeSellHomes plugins for AI assistants: search homes for sale in Spain.",
+  "owner": {
+    "name": "WeSellHomes",
+    "url": "https://wesellhomes.es"
+  },
+  "plugins": [
+    {
+      "name": "wesellhomes",
+      "source": "./plugin",
+      "description": "Search homes and new-build projects for sale in Spain from the WeSellHomes database."
+    }
+  ]
+}
