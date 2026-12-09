@@ -81,8 +81,20 @@ if (!live) {
   const offMeta = await handlerOff(new Request("http://x/.well-known/oauth-protected-resource"));
   check("login off: no metadata", offMeta.status === 404);
   // Zonder login: account-tools vragen om inloggen.
+  // Claude en andere: echte HTTP 401 met WWW-Authenticate (lazy authentication).
   const n = await call("save_home", { reference: "R5288821" });
-  check("save_home without login asks to sign in", n.body.result?.isError && n.body.result._meta?.["mcp/www_authenticate"]?.[0]?.includes("oauth-protected-resource"));
+  const nw = n.status === 401 ? null : n;
+  check("save_home without login -> HTTP 401 (lazy auth)", n.status === 401, JSON.stringify(n));
+  const lz = await handler(new Request("http://x/", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 99, method: "tools/call", params: { name: "save_home", arguments: { reference: "R5288821" } } }) }));
+  check("lazy auth header", lz.status === 401 && /error="invalid_token".*resource_metadata=".*oauth-protected-resource"/.test(lz.headers.get("www-authenticate") ?? ""), lz.headers.get("www-authenticate"));
+  // Openbare tools zonder token blijven gewoon 200.
+  const pub = await handler(new Request("http://x/", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 98, method: "tools/call", params: { name: "list_locations", arguments: {} } }) }));
+  check("public tool without token -> 200", pub.status === 200);
+  // ChatGPT: toolresultaat met _meta mcp/www_authenticate, zoals de Apps SDK vraagt.
+  const cg = await handler(new Request("http://x/", { method: "POST", headers: { "content-type": "application/json", "user-agent": "openai-mcp/1.0" }, body: JSON.stringify({ jsonrpc: "2.0", id: 97, method: "tools/call", params: { name: "save_home", arguments: { reference: "R5288821" } } }) }));
+  const cgb = await cg.json();
+  check("save_home without login (ChatGPT) asks to sign in via _meta", cg.status === 200 && cgb.result?.isError && cgb.result._meta?.["mcp/www_authenticate"]?.[0]?.includes("oauth-protected-resource"));
+  void nw;
   // Ongeldig token: 401 met WWW-Authenticate.
   const bad = await rpcAs("bad-token", "tools/list", {});
   check("bad token -> 401", bad.status === 401 && (bad.headers.get("www-authenticate") ?? "").includes("resource_metadata"));
@@ -276,6 +288,10 @@ if (!live) {
   let last;
   for (let i = 0; i < 70; i++) last = await handler(new Request("http://x/api/locations", { headers: { "x-forwarded-for": "9.9.9.9" } }));
   check("rate limit 429 with Retry-After", last.status === 429 && Number(last.headers.get("retry-after")) > 0 && (await last.json()).error.code === "rate_limited");
+  // Een wisselend x-forwarded-for omzeilt de limiet niet als Cloudflare het echte IP meestuurt.
+  let spoof;
+  for (let i = 0; i < 70; i++) spoof = await handler(new Request("http://x/api/locations", { headers: { "cf-connecting-ip": "8.8.4.4", "x-forwarded-for": "10.0.0." + i } }));
+  check("rate limit not bypassed by spoofed x-forwarded-for", spoof.status === 429);
 }
 
 check("likePattern accents", likePattern("Málaga Ciudad") === "*M_l_g_*C__d_d*", likePattern("Málaga Ciudad"));

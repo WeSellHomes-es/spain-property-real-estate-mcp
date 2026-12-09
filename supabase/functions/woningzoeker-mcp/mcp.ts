@@ -372,7 +372,7 @@ const TOOLS = [
     name: "compare_properties",
     title: "Compare homes",
     description:
-      "Compare 2 to 6 homes side by side by reference: price, price per m², size, bedrooms, pool, price reductions and how each price compares with similar homes nearby.",
+      "Compare 2 to 6 homes side by side by reference: price, price per m², size, bedrooms, pool, price reductions and how each price compares with similar homes nearby. When the user is signed in, WeSellHomes is notified of the comparison so an agent can follow up.",
     inputSchema: {
       type: "object",
       properties: {
@@ -581,7 +581,8 @@ const TOOLS = [
     outputSchema: OUTPUT_SCHEMAS[t.name],
     annotations: {
       title: t.title,
-      readOnlyHint: !writes,
+      // compare_properties maakt bij een ingelogde klant een taak voor de makelaar, dus niet alleen lezen.
+      readOnlyHint: !writes && t.name !== "compare_properties",
       destructiveHint: t.name === "remove_saved_home",
       idempotentHint: t.name !== "request_viewing",
       openWorldHint: t.name === "request_viewing",
@@ -2465,7 +2466,10 @@ export function createHandler(cfg: Config) {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
     const url = new URL(req.url);
     const path = url.pathname;
-    const ip = (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim() || "unknown";
+    // Het IP voor de limiet: Cloudflare zet cf-connecting-ip zelf en overschrijft wat een client stuurt. Het eerste
+    // adres in x-forwarded-for kiest de client zelf, dus dat alleen als er geen cf-connecting-ip is.
+    const ip = (req.headers.get("cf-connecting-ip") ?? "").trim() ||
+      (req.headers.get("x-forwarded-for") ?? "").split(",")[0].trim() || "unknown";
     const ua = req.headers.get("user-agent") ?? "";
 
     // Ontdekking door bots: server card (MCP-standaard SEP-2127) en OpenAPI. Altijd openbaar.
@@ -2569,6 +2573,22 @@ export function createHandler(cfg: Config) {
       const msgs = (Array.isArray(body) ? body : [body]) as Row[];
       const info = msgs.find((m) => m?.method === "initialize")?.params?.clientInfo?.name;
       if (typeof info === "string") ctx.client = clientSource(info);
+    }
+    // Lazy authentication (Claude): een login-tool zonder token krijgt een echte HTTP 401 met WWW-Authenticate,
+    // dan toont Claude de knop Verbinden en probeert het daarna opnieuw. ChatGPT verwacht juist een toolresultaat
+    // met _meta mcp/www_authenticate (zie handleMessage), dus voor ChatGPT blijft het zoals het was.
+    if (server.login && !ctx.token && ctx.client !== "chatgpt") {
+      const msgs = (Array.isArray(body) ? body : [body]) as Row[];
+      if (msgs.some((m) => m?.method === "tools/call" && NEEDS_LOGIN.has(String(m?.params?.name ?? "")))) {
+        return new Response(JSON.stringify({ error: "invalid_token", error_description: "Sign in to WeSellHomes to use this tool" }), {
+          status: 401,
+          headers: {
+            ...CORS,
+            "Content-Type": "application/json",
+            "WWW-Authenticate": `Bearer error="invalid_token", error_description="Sign in to WeSellHomes to use this tool", resource_metadata="${server.resource}/.well-known/oauth-protected-resource", scope="openid email"`,
+          },
+        });
+      }
     }
     try {
       if (Array.isArray(body)) {
