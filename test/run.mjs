@@ -1,0 +1,252 @@
+// Protocoltest met een nep-database: node test/run.mjs
+// Live test tegen Supabase: SUPABASE_URL=... SUPABASE_ANON_KEY=... node test/run.mjs --live
+import { createHandler, likePattern } from "../supabase/functions/woningzoeker-mcp/mcp.ts";
+
+const live = process.argv.includes("--live");
+const calls = [];
+let leadRows = [];
+const writes = [];
+const fakeFetch = async (url, init = {}) => {
+  calls.push(decodeURIComponent(url));
+  const auth = init.headers?.Authorization ?? "";
+  if (url.endsWith("/auth/v1/user")) {
+    return auth === "Bearer good-token"
+      ? new Response(JSON.stringify({ id: "u1", email: "klant@example.com" }))
+      : new Response("{}", { status: 401 });
+  }
+  if (init.method && init.method !== "GET" && !url.includes("/rpc/")) {
+    writes.push({ method: init.method, url: decodeURIComponent(url), body: init.body ? JSON.parse(init.body) : null, auth });
+    return new Response("", { status: 201 });
+  }
+  if (url.includes("/rest/v1/profiles")) return new Response(JSON.stringify([{ full_name: "Jan Klant", email: "klant@example.com", phone: "+31612345678", locale: "nl" }]));
+  if (url.includes("/rest/v1/favorites")) return new Response(JSON.stringify(url.includes("property_id=eq.") ? [] : [{ property_id: "x", development_id: null, note: "mooi", created_at: "2026-12-06" }]));
+  if (url.includes("/rest/v1/saved_searches")) return new Response("[]");
+  if (url.includes("/rest/v1/leads")) return new Response(JSON.stringify(leadRows));
+  const u = new URL(url);
+  const table = u.pathname.split("/").pop();
+  const data = {
+    web_woningen: [{ id: "x", reference: "R5288821", property_type: "Apartment", subtypes: ["Penthouse"], province: "Málaga", location: "Marbella", price: "999000.00", original_price: "1100000", bedrooms: 3, bathrooms: 3, built_m2: "170.00", pool: "1", is_eigen: true, is_new_development: false, cover_url: "https://cdn/1.jpg", pictures: [{ url: "https://cdn/1.jpg" }], description: "Nice", first_seen_at: "2026-11-01T00:00:00Z" }],
+    web_projecten: [{ id: "d1", reference: "R4893106", name: "Sea Essence", province: "Alicante", area: "Costa Blanca", location: "Santa Pola", units_total: 84, units_available: 2, price_min: "330000", price_max: "335000", cover_url: "https://cdn/p.jpg", fotos: ["https://cdn/p.jpg"], completion_label: "Q2 2027" }],
+    web_project_units: [{ development_id: "d1", unit_name: "1A", bedrooms: 2, price: "330000", internal_m2: "80" }],
+    web_woning_historie: [{ property_id: "x", datum: "2026-10-01", oude_prijs: "1100000", nieuwe_prijs: "999000" }],
+    web_woning_omschrijvingen: [{ lang: "nl", body: "Mooi" }],
+    aankoopkosten: [{ item: "itp", kind: "tax", rate: 0.07, amount: 69930, verified: true, note: "x" }, { item: "notary", kind: "estimate", rate: 0.002, amount: 1998, verified: false, note: null }],
+  }[table] ?? [];
+  return new Response(JSON.stringify(data), { headers: { "content-range": `0-0/${data.length}` } });
+};
+
+const handler = createHandler(live
+  ? { supabaseUrl: process.env.SUPABASE_URL, anonKey: process.env.SUPABASE_ANON_KEY }
+  : { supabaseUrl: "https://example.supabase.co", anonKey: "anon", fetchImpl: fakeFetch, login: true });
+const handlerOff = createHandler({ supabaseUrl: "https://example.supabase.co", anonKey: "anon", fetchImpl: fakeFetch });
+
+let id = 0;
+async function rpc(method, params) {
+  const res = await handler(new Request("http://x/", { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) }));
+  return { status: res.status, body: res.status === 202 ? null : await res.json() };
+}
+let fails = 0;
+function check(name, cond, extra) { if (!cond) { fails++; console.log("FAIL", name, extra ?? ""); } else console.log("ok  ", name); }
+
+const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } });
+check("initialize", init.body.result?.protocolVersion === "2025-06-18" && init.body.result.capabilities.tools);
+const note = await handler(new Request("http://x/", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) }));
+check("notification -> 202", note.status === 202);
+const list = await rpc("tools/list", {});
+check("tools/list has 16 tools", list.body.result.tools.length === 16, list.body.result.tools.map(t => t.name));
+const call = (name, args) => rpc("tools/call", { name, arguments: args });
+async function rpcAs(token, method, params, path = "/") {
+  const res = await handler(new Request("http://x" + path, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + token }, body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) }));
+  return { status: res.status, headers: res.headers, body: res.status === 200 ? await res.json() : null };
+}
+if (!live) {
+  const off = await handlerOff(new Request("http://x/", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) }));
+  const offTools = (await off.json()).result.tools;
+  check("login off: 10 tools, no oauth", offTools.length === 10 && !JSON.stringify(offTools).includes("oauth2"));
+  const offMeta = await handlerOff(new Request("http://x/.well-known/oauth-protected-resource"));
+  check("login off: no metadata", offMeta.status === 404);
+  // Zonder login: account-tools vragen om inloggen.
+  const n = await call("save_home", { reference: "R5288821" });
+  check("save_home without login asks to sign in", n.body.result?.isError && n.body.result._meta?.["mcp/www_authenticate"]?.[0]?.includes("oauth-protected-resource"));
+  // Ongeldig token: 401 met WWW-Authenticate.
+  const bad = await rpcAs("bad-token", "tools/list", {});
+  check("bad token -> 401", bad.status === 401 && (bad.headers.get("www-authenticate") ?? "").includes("resource_metadata"));
+  // /account zonder token: 401.
+  const acc = await handler(new Request("http://x/functions/v1/woningzoeker-mcp/account", { method: "POST", body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }) }));
+  check("/account without token -> 401", acc.status === 401);
+  // Metadata.
+  const meta = await handler(new Request("http://x/functions/v1/woningzoeker-mcp/.well-known/oauth-protected-resource"));
+  const mj = await meta.json();
+  check("protected resource metadata", mj.resource === "https://mcp.wesellhomes.es" && mj.authorization_servers[0].endsWith("/auth/v1"));
+  // Met login.
+  const sv = await rpcAs("good-token", "tools/call", { name: "save_home", arguments: { reference: "R5288821", note: "zeezicht" } });
+  const w = writes.find((x) => x.url.includes("/favorites"));
+  check("save_home inserts favorite as user", sv.body.result?.structuredContent?.saved && w?.body.user_id === "u1" && w.body.property_id === "x" && w.auth === "Bearer good-token", JSON.stringify(sv.body).slice(0, 300));
+  const ms = await rpcAs("good-token", "tools/call", { name: "my_saved_homes", arguments: {} });
+  check("my_saved_homes lists cards", ms.body.result?.structuredContent?.results?.[0]?.reference === "R5288821" && ms.body.result.structuredContent.results[0].note === "mooi");
+  const ss = await rpcAs("good-token", "tools/call", { name: "save_search", arguments: { location: "Marbella", property_type: "House", max_price: 1500000, pool: true } });
+  const ws = writes.find((x) => x.url.includes("/saved_searches"));
+  check("save_search writes app criteria", ss.body.result?.structuredContent?.saved && ws?.body.criteria.locations.includes("Marbella") && ws.body.criteria.types[0] === "House" && ws.body.criteria.priceMax === 1500000 && ws.body.notify === true, JSON.stringify(ss.body).slice(0, 300));
+  const nc = await rpcAs("good-token", "tools/call", { name: "request_viewing", arguments: { reference: "R5288821" } });
+  check("request_viewing without user_confirmed sends nothing", nc.body.result?.isError && nc.body.result.content[0].text.startsWith("[needs_confirmation]") && !writes.some((x) => x.url.includes("/leads")));
+  const rv = await rpcAs("good-token", "tools/call", { name: "request_viewing", arguments: { reference: "R5288821", user_confirmed: true, preferred_date: "next week", message: "Graag zaterdag" } });
+  const wl = writes.find((x) => x.url.includes("/leads"));
+  check("request_viewing inserts lead with utm", rv.body.result?.structuredContent?.sent && wl?.body.kind === "viewing" && wl.body.utm_medium === "mcp" && wl.body.full_name === "Jan Klant" && wl.body.message.startsWith("Bezichtiging: woning R5288821"), JSON.stringify(wl?.body ?? rv.body).slice(0, 300));
+  leadRows = [{ property_id: "x", development_id: null }];
+  const dup = await rpcAs("good-token", "tools/call", { name: "request_viewing", arguments: { reference: "R5288821", user_confirmed: true } });
+  check("request_viewing twice -> already_sent, no second insert", dup.body.result?.structuredContent?.already_sent === true && writes.filter((x) => x.url.includes("/leads")).length === 1, JSON.stringify(dup.body).slice(0, 200));
+  leadRows = [1, 2, 3, 4, 5].map((i) => ({ property_id: "p" + i, development_id: null }));
+  const cap = await rpcAs("good-token", "tools/call", { name: "request_viewing", arguments: { reference: "R5288821", user_confirmed: true } });
+  check("request_viewing max 5 per day", cap.body.result?.content?.[0]?.text.startsWith("[rate_limited]"));
+  leadRows = [];
+  const tl = await rpcAs("good-token", "tools/list", {});
+  check("tools carry securitySchemes", tl.body.result.tools.find((t) => t.name === "save_home").securitySchemes[0].type === "oauth2" && tl.body.result.tools.find((t) => t.name === "search_properties").securitySchemes[0].type === "noauth");
+}
+{
+  const r = await call("estimate_buying_costs", { reference: "R5288821" });
+  const sc = r.body.result?.structuredContent;
+  check("buying costs by reference", sc?.kind === "buying_costs" && sc.total_costs_eur === 71928 && sc.price_eur === 999000 && sc.province === "Málaga" && sc.url, JSON.stringify(r.body).slice(0, 300));
+  check("buying costs rpc is POST to aankoopkosten", calls.some(c => c.includes("/rpc/aankoopkosten")));
+  const e = await call("estimate_buying_costs", { price: 300000 });
+  check("buying costs needs province", e.body.result?.isError === true);
+}
+
+const s = await call("search_properties", { location: "Marbella", max_price: 1500000, min_bedrooms: 3, pool: true, features: ["Views: Sea"], sort: "price_asc", limit: 5 });
+const sr = s.body.result.structuredContent;
+check("search_properties returns results", !s.body.result.isError && sr.results.length > 0, JSON.stringify(s.body.result).slice(0, 400));
+check("result has wesellhomes url", sr.results[0].url.startsWith("https://wesellhomes.es/woning/"), sr.results[0].url);
+console.log("     ", JSON.stringify(sr.results[0]).slice(0, 300), "total", sr.total_matches);
+
+const s2 = await call("search_properties", { location: "Malaga", province: "Murcia", min_bedrooms: 2 });
+check("two or-filters combined", !s2.body.result.isError, JSON.stringify(s2.body.result).slice(0, 300));
+
+const g = await call("get_property", { reference: (sr.results[0]?.reference) ?? "R5288821", language: "nl" });
+check("get_property", !g.body.result.isError && g.body.result.structuredContent.photos, JSON.stringify(g.body.result).slice(0, 300));
+
+const d = await call("search_new_developments", { location: "Estepona", max_price: 700000, min_bedrooms: 2, limit: 3 });
+check("search_new_developments", !d.body.result.isError && d.body.result.structuredContent.results.length > 0, JSON.stringify(d.body.result).slice(0, 400));
+const dref = d.body.result.structuredContent?.results?.[0]?.reference ?? "R4893106";
+console.log("     ", JSON.stringify(d.body.result.structuredContent?.results?.[0]).slice(0, 300));
+const gd = await call("get_development", { reference: dref });
+check("get_development", !gd.body.result.isError && Array.isArray(gd.body.result.structuredContent.available_units), JSON.stringify(gd.body.result).slice(0, 300));
+console.log("      units:", gd.body.result.structuredContent?.available_units?.length);
+
+check("search tool has widget meta", list.body.result.tools.find(t => t.name === "search_properties")._meta?.ui?.resourceUri === "ui://wesellhomes/resultaten-v1.html");
+check("search (gpt) has no widget", !list.body.result.tools.find(t => t.name === "search")._meta?.ui);
+const rl = await rpc("resources/list", {});
+check("resources/list", rl.body.result.resources[0].mimeType === "text/html;profile=mcp-app");
+const rr = await rpc("resources/read", { uri: "ui://wesellhomes/resultaten-v1.html" });
+check("resources/read html", rr.body.result.contents[0].text.startsWith("<!doctype html>") && rr.body.result.contents[0]._meta.ui.csp.resourceDomains.length > 0);
+const cmp = await call("compare_properties", { references: ["R5288821", "R5467243"] });
+check("compare_properties", cmp.body.result.structuredContent?.kind === "comparison", JSON.stringify(cmp.body.result).slice(0, 300));
+console.log("     ", JSON.stringify(cmp.body.result.structuredContent).slice(0, 250));
+const bad = await call("get_property", { reference: "'; drop table" });
+check("bad reference rejected", bad.body.result.isError === true);
+
+if (live) {
+  const ll = await call("list_locations", { area: "Costa Blanca" });
+  check("list_locations", !ll.body.result.isError, JSON.stringify(ll.body.result).slice(0, 300));
+  console.log("      ", JSON.stringify(ll.body.result.structuredContent).slice(0, 200));
+  const q = await call("search", { query: "3 bedroom villa in Estepona under 2 million with sea views" });
+  check("search (ChatGPT)", q.body.result.structuredContent.results.length > 0, JSON.stringify(q.body.result).slice(0, 300));
+  console.log("      ", JSON.stringify(q.body.result.structuredContent.results.slice(0, 2)));
+  const f = await call("fetch", { id: q.body.result.structuredContent.results[0]?.id });
+  check("fetch (ChatGPT)", !f.body.result.isError && f.body.result.structuredContent.text, JSON.stringify(f.body.result).slice(0, 200));
+}
+
+// ---- v0.5: agents
+function validate(schema, v, at = "$") {
+  const errs = [];
+  const types = [].concat(schema.type ?? []);
+  const tOf = (x) => (x === null ? "null" : Array.isArray(x) ? "array" : typeof x);
+  if (types.length && !types.some((t) => t === tOf(v) || (t === "integer" && Number.isInteger(v)))) return [`${at}: ${tOf(v)} is not ${types}`];
+  if (schema.enum && !schema.enum.includes(v)) errs.push(`${at}: ${v} not in enum`);
+  if (tOf(v) === "object") {
+    for (const r of schema.required ?? []) if (!(r in v)) errs.push(`${at}.${r} missing`);
+    for (const [k, sub] of Object.entries(schema.properties ?? {})) if (k in v) errs.push(...validate(sub, v[k], `${at}.${k}`));
+  }
+  if (tOf(v) === "array" && schema.items) v.forEach((x, i) => errs.push(...validate(schema.items, x, `${at}[${i}]`)));
+  return errs;
+}
+const allTools = list.body.result.tools;
+check("every tool has an outputSchema", allTools.every((t) => t.outputSchema?.type === "object"), allTools.filter((t) => !t.outputSchema).map((t) => t.name));
+const samples = {
+  search_properties: s, get_property: g, search_new_developments: d, get_development: gd, compare_properties: cmp,
+  estimate_buying_costs: await call("estimate_buying_costs", { reference: "R5288821" }),
+  get_properties: await call("get_properties", { references: ["R5288821", "R4893106", "R0000001"] }),
+  list_locations: await call("list_locations", {}),
+};
+for (const [name, r] of Object.entries(samples)) {
+  const schema = allTools.find((t) => t.name === name).outputSchema;
+  const errs = r.body.result.isError ? ["isError: " + r.body.result.content[0].text] : validate(schema, r.body.result.structuredContent);
+  check(`structuredContent of ${name} matches outputSchema`, errs.length === 0, errs.slice(0, 3));
+}
+const gp = samples.get_properties.body.result.structuredContent;
+check("get_properties: property + development + not_found", gp.results.length === 2 && gp.results[1].kind === "development" && gp.not_found?.[0] === "R0000001", JSON.stringify(gp).slice(0, 200));
+check("paging fields", sr.has_more === false && sr.next_offset === null && sr.currency === "EUR" && sr.retrieved_at);
+const badType = await call("search_properties", { property_type: "Villa" });
+check("invalid property_type explains allowed values", badType.body.result.isError && /\[invalid_argument\].*Apartment, House/.test(badType.body.result.content[0].text) && badType.body.result._meta?.["wesellhomes/error"]?.field === "property_type");
+const prov = await call("search_properties", { province: "malaga" });
+check("province without accent is accepted", !prov.body.result.isError);
+const minmax = await call("search_properties", { min_price: 500000, max_price: 100000 });
+check("min_price > max_price rejected", minmax.body.result.isError);
+if (live) {
+  const nf = await call("get_property", { reference: "R0000002" });
+  check("not found has code", nf.body.result.isError && nf.body.result.content[0].text.startsWith("[not_found]"), nf.body.result.content[0].text);
+  const sug = await call("search_properties", { location: "Marbela" });
+  check("misspelled location gives suggestions", (sug.body.result.structuredContent.location_suggestions ?? []).includes("Marbella") || sug.body.result.structuredContent.results.length > 0, JSON.stringify(sug.body.result.structuredContent).slice(0, 300));
+}
+
+// Client in utm_source.
+const asClient = async (ua, body) => (await (await handler(new Request("http://x/", { method: "POST", headers: { "content-type": "application/json", "user-agent": ua }, body: JSON.stringify(body) }))).json());
+const viaGpt = await asClient("openai-mcp/1.0.0", { jsonrpc: "2.0", id: 99, method: "tools/call", params: { name: "get_properties", arguments: { references: ["R5288821"] } } });
+check("utm_source = chatgpt for OpenAI user agent", viaGpt.result.structuredContent.results[0].url.includes("utm_source=chatgpt"), viaGpt.result.structuredContent.results[0].url);
+const viaUnknown = await asClient("curl/8", { jsonrpc: "2.0", id: 98, method: "tools/call", params: { name: "get_properties", arguments: { references: ["R5288821"] } } });
+check("utm_source default ai-assistant", viaUnknown.result.structuredContent.results[0].url.includes("utm_source=ai-assistant"));
+
+// Server card, OpenAPI, REST.
+const card = await handler(new Request("http://x/functions/v1/woningzoeker-mcp/server-card"));
+const cj = await card.json();
+check("server card", card.status === 200 && card.headers.get("content-type").includes("mcp-server-card") && cj.name === "es.wesellhomes/spain-property-real-estate" && cj.description.length <= 100 && cj.remotes[0].type === "streamable-http" && cj.remotes[0].url === "https://mcp.wesellhomes.es", JSON.stringify(cj).slice(0, 200));
+const card2 = await handlerOff(new Request("http://x/.well-known/mcp/server-card.json"));
+check("server card on .well-known, also with login off", card2.status === 200 && (await card2.json()).remotes.length === 1);
+const oa = await (await handler(new Request("http://x/openapi.json"))).json();
+check("openapi 3.1 with 9 paths", oa.openapi === "3.1.0" && Object.keys(oa.paths).length === 9 && oa.servers[0].url === "https://mcp.wesellhomes.es/api", Object.keys(oa.paths));
+check("openapi has no account tools", !JSON.stringify(oa).includes("request_viewing") && !JSON.stringify(oa).includes("save_home"));
+const api = async (q, ua = "") => { const r = await handler(new Request("http://x/functions/v1/woningzoeker-mcp/api" + q, { headers: { "user-agent": ua } })); return { status: r.status, headers: r.headers, body: await r.json() }; };
+const a1 = await api("/properties?location=Marbella&max_price=1500000&pool=true&features=Views:%20Sea,Pool:%20Private&client=my-agent");
+check("REST search", a1.status === 200 && a1.body.results.length > 0 && a1.body.results[0].url.includes("utm_source=my-agent") && a1.headers.get("ratelimit-limit") === "60", JSON.stringify(a1.body).slice(0, 200));
+if (!live) check("REST passes array + boolean", calls.some((c) => c.includes('features=cs.{"Views":["Sea"],"Pool":["Private"]}') && c.includes("pool=eq.1")), calls.slice(-3));
+const a2 = await api("/properties/R5288821");
+check("REST get property", a2.status === 200 && a2.body.reference === "R5288821" && a2.body.url.includes("utm_source=api"));
+const a3 = await api("/properties?colour=red");
+check("REST unknown param -> 400", a3.status === 400 && a3.body.error.code === "invalid_argument" && a3.body.error.field === "colour");
+const a4 = await api("/properties?max_price=cheap");
+check("REST bad number -> 400", a4.status === 400);
+const a5 = await api("/nope");
+check("REST unknown endpoint -> 404", a5.status === 404);
+const a6 = await api("/properties/lookup?references=R5288821,R4893106");
+check("REST lookup", a6.status === 200 && a6.body.results.length === 2);
+const a7 = await api("/search?q=villa%20marbella");
+check("REST free text", a7.status === 200 && Array.isArray(a7.body.results));
+const a8 = await api("/buying-costs?price=400000&province=Alicante&new_build=true");
+check("REST buying costs", a8.status === 200 && a8.body.kind === "buying_costs");
+const a9 = await api("/compare?references=R5288821");
+check("REST compare needs 2", a9.status === 400);
+const post = await handler(new Request("http://x/api/properties", { method: "POST", body: "{}" }));
+check("REST POST -> 405", post.status === 405);
+const root = await (await handler(new Request("http://x/"))).json();
+check("GET root lists discovery links", root.server_card && root.openapi && root.rest_api);
+if (!live) {
+  let last;
+  for (let i = 0; i < 70; i++) last = await handler(new Request("http://x/api/locations", { headers: { "x-forwarded-for": "9.9.9.9" } }));
+  check("rate limit 429 with Retry-After", last.status === 429 && Number(last.headers.get("retry-after")) > 0 && (await last.json()).error.code === "rate_limited");
+}
+
+check("likePattern accents", likePattern("Málaga Ciudad") === "*M_l_g_*C__d_d*", likePattern("Málaga Ciudad"));
+check("likePattern strips injection", !/[,()]/.test(likePattern("a,b(c)")));
+const unk = await rpc("foo/bar", {});
+check("unknown method", unk.body.error?.code === -32601);
+if (!live) console.log("\nqueries:\n" + calls.slice(0, 6).join("\n"));
+console.log(fails ? `\n${fails} FAILED` : "\nALL PASSED");
+process.exit(fails ? 1 : 0);

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "es.wesellhomes/spain-property-real-estate",
+  "title": "Spain Property Search: homes and new builds for sale (WeSellHomes)",
+  "description": "Homes, villas, apartments and new builds for sale in Spain: Costa del Sol, Costa Blanca, Murcia.",
+  "version": "0.5.1",
+  "websiteUrl": "https://wesellhomes.es",
+  "repository": {
+    "url": "https://github.com/WeSellHomes-es/spain-property-real-estate-mcp",
+    "source": "github"
+  },
+  "icons": [
+    {
+      "src": "https://wesellhomes.es/favicon.svg",
+      "mimeType": "image/svg+xml"
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.wesellhomes.es"
+    }
+  ],
+  "_meta": {
+    "io.modelcontextprotocol.registry/publisher-provided": {
+      "keywords": [
+        "spain property",
+        "real estate",
+        "homes for sale",
+        "villas",
+        "apartments",
+        "new build",
+        "Costa del Sol",
+        "Costa Blanca",
+        "Marbella",
+        "Malaga",
+        "Alicante",
+        "Murcia",
+        "buying costs"
+      ],
+      "languages": [
+        "en",
+        "nl",
+        "es",
+        "de"
+      ],
+      "openapi": "https://mcp.wesellhomes.es/openapi.json"
+    }
+  }
+}
