@@ -6,8 +6,11 @@ const live = process.argv.includes("--live");
 const calls = [];
 let leadRows = [];
 const writes = [];
+// De lijst van de site met referentie -> pagina, zoals https://wesellhomes.es/data/referenties-nl.json.
+const PAGES = { R4893106: "/nieuwbouw/sea-essence-santa-pola/", R5288821: "/woning/r5288821/" };
 const fakeFetch = async (url, init = {}) => {
   calls.push(decodeURIComponent(url));
+  if (url === "https://wesellhomes.es/data/referenties-nl.json") return new Response(JSON.stringify(PAGES));
   const auth = init.headers?.Authorization ?? "";
   if (url.endsWith("/auth/v1/user")) {
     return auth === "Bearer good-token"
@@ -242,6 +245,52 @@ if (live) {
   check("not found has code", nf.body.result.isError && nf.body.result.content[0].text.startsWith("[not_found]"), nf.body.result.content[0].text);
   const sug = await call("search_properties", { location: "Marbela" });
   check("misspelled location gives suggestions", (sug.body.result.structuredContent.location_suggestions ?? []).includes("Marbella") || sug.body.result.structuredContent.results.length > 0, JSON.stringify(sug.body.result.structuredContent).slice(0, 300));
+}
+
+// De url van een nieuwbouwproject is de projectpagina zelf, nooit de korte link /R… (die geeft een 404).
+if (!live) {
+  const UTM = "?utm_source=ai-assistant&utm_medium=mcp&utm_campaign=woningzoeker";
+  const page = "https://wesellhomes.es/nieuwbouw/sea-essence-santa-pola/" + UTM;
+  const url = (r) => r.body.result?.structuredContent?.url;
+  check("get_development url is the project page", url(gd) === page, url(gd));
+  check("search_new_developments url is the project page", d.body.result.structuredContent.results[0].url === page, d.body.result.structuredContent.results[0].url);
+  check("get_properties url of a project is the project page", gp.results[1].url === page, gp.results[1].url);
+  check("get_properties url of a home stays the home page", gp.results[0].url === "https://wesellhomes.es/woning/r5288821/" + UTM, gp.results[0].url);
+  check("project pages are loaded once", calls.filter((c) => c.endsWith("/data/referenties-nl.json")).length === 1);
+
+  // Een eigen server per geval, want de lijst blijft in het geheugen.
+  const devUrl = async (pages, times = 1) => {
+    let loads = 0;
+    const h = createHandler({ supabaseUrl: "https://example.supabase.co", anonKey: "anon", fetchImpl: async (u, i) => {
+      if (!u.endsWith("/data/referenties-nl.json")) return fakeFetch(u, i);
+      loads++;
+      return pages();
+    } });
+    let got;
+    for (let i = 0; i < times; i++) {
+      // Eigen IP, zodat deze aanroepen niet meetellen voor de limiet van de tests hieronder.
+      const res = await h(new Request("http://x/", { method: "POST", headers: { "cf-connecting-ip": "8.8.8.8" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_development", arguments: { reference: "R4893106" } } }) }));
+      got = (await res.json()).result.structuredContent?.url;
+    }
+    return { got, loads };
+  };
+  const json = (o) => () => new Response(JSON.stringify(o));
+  const overview = "https://wesellhomes.es/nieuwbouw/" + UTM, short = "https://wesellhomes.es/R4893106" + UTM;
+  check("project without a page yet -> new-build overview", (await devUrl(json({ R5288821: "/woning/r5288821/", R1111111: "/nieuwbouw/iets-anders/" }))).got === overview);
+  for (const odd of ["//elders.example/", "https://elders.example/", "/nieuwbouw/../mijn/", "/woning/r4893106/", 7])
+    check(`odd path ${odd} is not used`, (await devUrl(json({ R4893106: odd, R1111111: "/nieuwbouw/iets-anders/" }))).got === overview);
+  const down = await devUrl(() => { throw new Error("offline"); }, 3);
+  check("site unreachable -> answer still works, with the short link", down.got === short, down.got);
+  check("site unreachable -> not tried again on every call", down.loads === 1, down.loads);
+  check("site gives an error -> short link", (await devUrl(() => new Response("nope", { status: 503 }))).got === short);
+  check("site gives something else than the list -> short link", (await devUrl(json([]))).got === short);
+}
+// Live: de links die een assistent doorgeeft openen echt, zonder JavaScript en zonder tussenstap.
+if (live) {
+  for (const u of [sr.results[0].url, ...d.body.result.structuredContent.results.map((r) => r.url), gd.body.result.structuredContent.url]) {
+    const r = await fetch(u, { redirect: "manual" });
+    check(`opens with 200: ${u}`, r.status === 200, r.status);
+  }
 }
 
 // Client in utm_source.

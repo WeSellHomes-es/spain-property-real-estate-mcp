@@ -32,7 +32,7 @@ All public tools are read-only. `request_viewing` only sends when the user expli
 
 ## How it is built
 
-A single Supabase Edge Function (Deno). It reads only the public views that the website itself uses, with the publishable key and row level security. It never uses a service-role key. Signed-in tools act as the user, so the database rules apply to them as to the app.
+A single Supabase Edge Function (Deno). It reads only the public views that the website itself uses, with the publishable key and row level security. The address of a new-build project page comes from the list the website publishes with every build (`/data/referenties-nl.json`). It never uses a service-role key. Signed-in tools act as the user, so the database rules apply to them as to the app.
 
 ## Develop
 
