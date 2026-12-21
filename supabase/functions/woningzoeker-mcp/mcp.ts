@@ -4,6 +4,7 @@
 // Alleen-lezen. Praat met Supabase via PostgREST met de ANON-sleutel en leest alleen de
 // openbare views van de website (web_woningen, web_projecten, web_project_units,
 // web_woning_omschrijvingen). Wat op wesellhomes.es staat, vindt de connector; meer niet.
+// Het adres van een projectpagina komt van de site zelf (developmentUrl).
 // Geen service role.
 //
 // Geen externe afhankelijkheden: draait als Supabase Edge Function (Deno) en in Node 22+.
@@ -802,8 +803,15 @@ class Db {
 const LIST_FIELDS =
   "reference,name,property_type,subtypes,province,location,sublocation,price,original_price,bedrooms,bathrooms,built_m2,terrace_m2,plot_m2,pool,is_new_development,is_eigen,cover_url,first_seen_at";
 
+// De site zet bij elke build (elke nacht) in dit bestand welke pagina bij welke referentie hoort.
+const PAGES_PATH = "/data/referenties-nl.json";
+const PAGES_FRESH = 3600_000; // een uur
+const PAGES_RETRY = 60_000; // na een mislukte poging een minuut wachten, niet bij elke vraag opnieuw proberen
+const PAGES_TIMEOUT = 3_000;
+
 export class Server {
   db: Db;
+  private fetchImpl: typeof fetch;
   private site: string;
   resource: string;
   authServer: string;
@@ -813,6 +821,7 @@ export class Server {
 
   constructor(cfg: Config) {
     this.db = new Db(cfg);
+    this.fetchImpl = cfg.fetchImpl ?? ((u, i) => fetch(u, i));
     this.site = (cfg.siteUrl ?? "https://wesellhomes.es").replace(/\/$/, "");
     this.resource = (cfg.resourceUrl ?? "https://mcp.wesellhomes.es").replace(/\/$/, "");
     this.authServer = cfg.supabaseUrl.replace(/\/$/, "") + "/auth/v1";
@@ -858,9 +867,41 @@ export class Server {
     return `${this.site}/woning/${ref.toLowerCase()}/?${UTM}`;
   }
 
-  developmentUrl(ref: string): string {
+  /**
+   * De projectpagina zelf (/nieuwbouw/<naam>-<gemeente>/). De naam in dat adres rekent de site uit en staat niet
+   * in de database, daarom uit de lijst van de site. De korte link /R… geeft een 404 die pas met JavaScript
+   * doorstuurt: een assistent of een linkvoorbeeld komt daar niet verder. Die blijft alleen de noodgreep als de
+   * lijst niet te laden is. Staat een project er (nog) niet in, dan heeft het geen pagina: het nieuwbouwoverzicht.
+   */
+  async developmentUrl(ref: string): Promise<string> {
     const r = ref.toUpperCase();
-    return /^R[0-9]{5,}$/.test(r) ? `${this.site}/${r}?${UTM}` : `${this.site}/nieuwbouw/?${UTM}`;
+    const pages = await this.projectPages();
+    if (!pages && /^R[0-9]{5,}$/.test(r)) return `${this.site}/${r}?${UTM}`;
+    return `${this.site}${pages?.get(r) ?? "/nieuwbouw/"}?${UTM}`;
+  }
+
+  private pages: { next: number; map: Promise<Map<string, string> | null> } | null = null;
+  private projectPages(): Promise<Map<string, string> | null> {
+    if (this.pages && Date.now() < this.pages.next) return this.pages.map;
+    const old = this.pages?.map ?? Promise.resolve(null);
+    const entry = { next: Date.now() + PAGES_FRESH, map: old };
+    entry.map = this.loadProjectPages().catch((e) => {
+      console.error("projectpagina's laden", e instanceof Error ? e.message : e);
+      entry.next = Date.now() + PAGES_RETRY;
+      return old; // liever de vorige lijst dan geen
+    });
+    this.pages = entry;
+    return entry.map;
+  }
+
+  private async loadProjectPages(): Promise<Map<string, string>> {
+    const res = await this.fetchImpl(this.site + PAGES_PATH, { signal: AbortSignal.timeout(PAGES_TIMEOUT) });
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    const map = new Map<string, string>();
+    for (const [ref, path] of Object.entries((await res.json()) ?? {}))
+      if (typeof path === "string" && /^\/nieuwbouw\/[a-z0-9-]+\/$/.test(path)) map.set(ref.toUpperCase(), path);
+    if (!map.size) throw new Error("geen projecten in de lijst");
+    return map;
   }
 
   private summarizeProperty(p: Row) {
@@ -1505,7 +1546,7 @@ export class Server {
     ]);
     const byRef = new Map<string, Row>();
     for (const r of rows) byRef.set(r.reference, this.summarizeProperty(r));
-    for (const d of devs) if (!byRef.has(d.reference)) byRef.set(d.reference, this.summarizeDevelopment(d, d.cover_url));
+    for (const d of devs) if (!byRef.has(d.reference)) byRef.set(d.reference, await this.summarizeDevelopment(d, d.cover_url));
     const results = refs.filter((r) => byRef.has(r)).map((r) => byRef.get(r)!);
     const missing = refs.filter((r) => !byRef.has(r));
     return {
@@ -1531,7 +1572,7 @@ export class Server {
       ["reference", "eq." + ref],
       ["limit", "1"],
     ]);
-    if (d.length) return { ref, development_id: d[0].id, summary: this.summarizeDevelopment(d[0], d[0].cover_url), plaats: d[0].location ?? undefined };
+    if (d.length) return { ref, development_id: d[0].id, summary: await this.summarizeDevelopment(d[0], d[0].cover_url), plaats: d[0].location ?? undefined };
     throw new ToolError(`No active listing with reference ${ref}. It may have been sold or withdrawn.`, "not_found");
   }
 
@@ -1587,7 +1628,7 @@ export class Server {
     ]);
     const byId = new Map<string, Row>(props.rows.map((p) => [p.id, p]));
     const results = pIds.filter((i) => byId.has(i)).map((i) => ({ ...this.summarizeProperty(byId.get(i)!), note: notes.get(i) }));
-    const developments = devs.rows.map((d) => ({ ...this.summarizeDevelopment(d, d.cover_url), note: notes.get(d.id) }));
+    const developments = await Promise.all(devs.rows.map(async (d) => ({ ...(await this.summarizeDevelopment(d, d.cover_url)), note: notes.get(d.id) })));
     const gone = pIds.length - results.length;
     return {
       kind: "saved",
@@ -1770,7 +1811,7 @@ export class Server {
         province ??= d[0].province ?? undefined;
         newBuild ??= true;
         title = d[0].name ?? undefined;
-        url = this.developmentUrl(reference);
+        url = await this.developmentUrl(reference);
       }
     }
     if (!price || price <= 0) throw new ToolError("Give a reference or a price in EUR.");
@@ -1867,11 +1908,11 @@ export class Server {
         return { ...page(match.length, offset, 0), currency: "EUR", retrieved_at: new Date().toISOString(), results: [], note: "No new-build projects match all these filters here. Try fewer filters or another location." };
       const { rows: det } = await this.db.get("web_projecten", [["select", select], ["id", `in.(${pg.join(",")})`]]);
       const byId = new Map(det.map((r) => [r.id, r]));
-      const results = pg.map((i) => byId.get(i)).filter(Boolean).map((d: Row) => {
-        const o = this.summarizeDevelopment(d, d.cover_url);
+      const results = await Promise.all(pg.map((i) => byId.get(i)).filter((d): d is Row => !!d).map(async (d) => {
+        const o = await this.summarizeDevelopment(d, d.cover_url);
         if (fastest && sales.has(d.id)) o.sold_last_28_days = sales.get(d.id);
         return o;
-      });
+      }));
       return {
         ...page(match.length, offset, results.length),
         currency: "EUR",
@@ -1886,7 +1927,7 @@ export class Server {
     params.push(["order", order + ",reference.asc"], ["limit", String(limit)], ["offset", String(offset)]);
 
     const { rows, total } = await this.db.get("web_projecten", params, true);
-    const results = rows.map((d) => this.summarizeDevelopment(d, d.cover_url));
+    const results = await Promise.all(rows.map((d) => this.summarizeDevelopment(d, d.cover_url)));
     return {
       ...page(total, offset, results.length),
       currency: "EUR",
@@ -1899,7 +1940,7 @@ export class Server {
     };
   }
 
-  private summarizeDevelopment(d: Row, foto?: string) {
+  private async summarizeDevelopment(d: Row, foto?: string) {
     const out: Row = {
       kind: "development",
       reference: d.reference,
@@ -1912,7 +1953,7 @@ export class Server {
       completion: d.completion_label ?? undefined,
       price_list_updated: d.price_list_updated_at ? String(d.price_list_updated_at).slice(0, 10) : undefined,
       photo: foto,
-      url: this.developmentUrl(d.reference),
+      url: await this.developmentUrl(d.reference),
     };
     for (const k of Object.keys(out)) if (out[k] === undefined || out[k] === null) delete out[k];
     return out;
@@ -1937,7 +1978,7 @@ export class Server {
     const photos: string[] = Array.isArray(d.fotos) ? d.fotos.slice(0, 8) : d.cover_url ? [d.cover_url] : [];
     const [availability, extra] = await Promise.all([this.developmentAvailability(d.id), this.developmentDetails(d, units.map((u) => u.id))]);
     return {
-      ...this.summarizeDevelopment(d, photos[0]),
+      ...(await this.summarizeDevelopment(d, photos[0])),
       photos,
       availability,
       ...extra.details,
