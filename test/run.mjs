@@ -1,6 +1,6 @@
 // Protocoltest met een nep-database: node test/run.mjs
 // Live test tegen Supabase: SUPABASE_URL=... SUPABASE_ANON_KEY=... node test/run.mjs --live
-import { createHandler, likePattern } from "../supabase/functions/woningzoeker-mcp/mcp.ts";
+import { createHandler, placePattern } from "../supabase/functions/woningzoeker-mcp/mcp.ts";
 
 const live = process.argv.includes("--live");
 const calls = [];
@@ -294,8 +294,23 @@ if (!live) {
   check("rate limit not bypassed by spoofed x-forwarded-for", spoof.status === 429);
 }
 
-check("likePattern accents", likePattern("Málaga Ciudad") === "*M_l_g_*C__d_d*", likePattern("Málaga Ciudad"));
-check("likePattern strips injection", !/[,()]/.test(likePattern("a,b(c)")));
+// Plaatsnamen: placePattern is een Postgres-regex (imatch). \m (begin van een woord) heet in JavaScript \b.
+const finds = (q, name) => new RegExp(placePattern(q).replaceAll("\\m", "\\b"), "i").test(name);
+for (const [q, name] of [["Javea", "Javea"], ["Jávea", "Javea"], ["javea", "Balcon Al Mar, Jávea"], ["Malaga", "Málaga Centro"], ["Málaga", "MALAGA"], ["Almunecar", "Almuñecar"], ["Almuñécar", "Almuñecar"], ["Mijas", "La Cala de Mijas"], ["Alfas del Pi", "L'Alfás del Pi"], ["San Pedro Alcantara", "San Pedro de Alcántara"], ["Malaga - Este", "Málaga Este"], ["Torre Pacheco", "Torre-Pacheco"], ["Marbella", "Marbella"]])
+  check(`place '${q}' finds '${name}'`, finds(q, name), placePattern(q));
+for (const [q, name] of [["Javea", "San Javier"], ["Ronda", "Sotogrande"], ["Denia", "Benalmadena Costa"], ["Orba", "Marbella"], ["Altea", "Los Altos"], ["Vera", "Cabo Cervera"], ["Elda", "Novelda"], ["Campo", "El Campello"], ["Villena", "Villanueva de Tapia"]])
+  check(`place '${q}' does not find '${name}'`, !finds(q, name), placePattern(q));
+check("placePattern strips injection", !/[,()"*+?{}|^$]/.test(placePattern('a,b(c)"d*+?{2}|^$').replaceAll(".*", "")), placePattern('a,b(c)"d*+?{2}|^$'));
+check("placePattern empty for symbols only", placePattern("()*") === "");
+if (!live) {
+  // De hele weg naar de database: overal imatch met een ge-escapete backslash, nergens meer ilike.
+  calls.length = 0;
+  const as = async (name, args) => (await rpcAs("good-token", "tools/call", { name, arguments: args })).body.result;
+  for (const [n, a] of [["search_properties", { location: "Javea", province: "Alicante" }], ["search_new_developments", { location: "Javea", area: "Costa Blanca", province: "Alicante" }], ["search_opportunities", { location: "Javea" }], ["get_market_figures", { location: "Javea" }], ["save_search", { location: "Javea" }]]) await as(n, a);
+  const loc = calls.filter((c) => c.includes("imatch"));
+  check("place filters use imatch in all five tools", loc.length >= 5 && loc.some((c) => c.includes('location.imatch."\\\\mj[aáàä]v[eéèë][aáàä]"')), loc.slice(0, 2));
+  check("no ilike left", !calls.some((c) => c.includes("ilike")));
+}
 const unk = await rpc("foo/bar", {});
 check("unknown method", unk.body.error?.code === -32601);
 if (!live) console.log("\nqueries:\n" + calls.slice(0, 6).join("\n"));

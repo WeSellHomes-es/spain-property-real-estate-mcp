@@ -628,18 +628,25 @@ function num(v: unknown): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
-// Maakt van vrije tekst een veilig ilike-patroon voor PostgREST.
-// Klinkers worden '_' (één willekeurig teken), zodat 'Malaga' ook 'Málaga' vindt.
-export function likePattern(text: string): string {
+// Letters die met en zonder accent hetzelfde zijn: 'Malaga' vindt 'Málaga' en 'Almunecar' vindt 'Almuñecar'.
+const ACCENTS: Record<string, string> = { a: "aáàä", e: "eéèë", i: "iíìï", o: "oóòö", u: "uúùü", n: "nñ", c: "cç" };
+
+// Maakt van een plaatsnaam een veilige Postgres-regex voor PostgREST (imatch, niet hoofdlettergevoelig).
+// Een klinker past alleen op zichzelf, met of zonder accent, en elk woord moet aan het begin van een woord staan (\m).
+// Eerder stond elke klinker voor een willekeurig teken: 'Javea' vond toen San Javier en 'Ronda' vond Sotogrande.
+// Alleen letters, cijfers, spatie, - ' en · blijven over, dus er kan geen regexteken uit de invoer komen.
+export function placePattern(text: string): string {
   const cleaned = text
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[^\p{L}\p{N} \-'·]/gu, " ")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, 60);
-  if (!cleaned) return "";
-  return "*" + cleaned.replace(/[aeiouAEIOU]/g, "_").replace(/ /g, "*") + "*";
+    .slice(0, 60)
+    .toLowerCase();
+  // Losse streepjes ('Malaga - Este') tellen niet als woord.
+  const words = cleaned.split(" ").map((w) => w.replace(/^[-'·]+/, "")).filter(Boolean);
+  return words.map((w) => "\\m" + w.replace(/[aeiounc]/g, (l) => `[${ACCENTS[l]}]`)).join(".*");
 }
 
 // Waarden binnen or=(...) of in.(...) moeten tussen dubbele aanhalingstekens.
@@ -903,15 +910,15 @@ export class Server {
       ["select", LIST_FIELDS],
     ];
     if (typeof a.location === "string" && a.location.trim()) {
-      const pat = likePattern(a.location);
+      const pat = placePattern(a.location);
       if (pat) {
         const q = quoteValue(pat);
-        params.push(["or", `(location.ilike.${q},sublocation.ilike.${q})`]);
+        params.push(["or", `(location.imatch.${q},sublocation.imatch.${q})`]);
       }
     }
     if (typeof a.province === "string" && a.province.trim()) {
-      const pat = likePattern(a.province);
-      if (pat) params.push(["province", "ilike." + pat]);
+      const pat = placePattern(a.province);
+      if (pat) params.push(["province", "imatch." + pat]);
     }
     const minP = num(a.min_price), maxP = num(a.max_price);
     if (minP !== undefined) params.push(["price", "gte." + minP]);
@@ -1246,10 +1253,10 @@ export class Server {
     const ids = [...byId.keys()];
     const wp: [string, string][] = [["select", "id," + LIST_FIELDS]];
     if (typeof a.location === "string" && a.location.trim()) {
-      const pat = likePattern(a.location);
-      if (pat) { const q = quoteValue(pat); wp.push(["or", `(location.ilike.${q},sublocation.ilike.${q})`]); }
+      const pat = placePattern(a.location);
+      if (pat) { const q = quoteValue(pat); wp.push(["or", `(location.imatch.${q},sublocation.imatch.${q})`]); }
     }
-    if (typeof a.province === "string" && a.province.trim()) { const pat = likePattern(a.province); if (pat) wp.push(["province", "ilike." + pat]); }
+    if (typeof a.province === "string" && a.province.trim()) { const pat = placePattern(a.province); if (pat) wp.push(["province", "imatch." + pat]); }
     const minP = num(a.min_price), maxP = num(a.max_price);
     if (minP !== undefined) wp.push(["price", "gte." + minP]);
     if (maxP !== undefined) wp.push(["price", "lte." + maxP]);
@@ -1273,7 +1280,7 @@ export class Server {
 
   async marketFigures(a: Row) {
     const q = typeof a.location === "string" ? a.location.trim() : "";
-    const pat = likePattern(q);
+    const pat = placePattern(q);
     if (!pat) throw new ToolError("Give a town, neighbourhood or coast in location.", "invalid_argument", { field: "location" });
     const segMap: Record<string, string> = { all: "alle", apartment: "appartement", house: "huis", new_build: "nieuwbouw" };
     const seg = segMap[a.segment ?? "all"];
@@ -1281,7 +1288,7 @@ export class Server {
     const qv = quoteValue(pat);
     const { rows: places } = await this.db.get("web_plaatsen", [
       ["select", "id,kind,name_en,province,woningen"],
-      ["or", `(name_en.ilike.${qv},name_nl.ilike.${qv},name_es.ilike.${qv},name_de.ilike.${qv})`],
+      ["or", `(name_en.imatch.${qv},name_nl.imatch.${qv},name_es.imatch.${qv},name_de.imatch.${qv})`],
       ["order", "woningen.desc.nullslast"],
       ["limit", "10"],
     ]);
@@ -1601,14 +1608,14 @@ export class Server {
 
   /** De Resales-plaatsnamen (properties.location) die bij een plaatsnaam passen, zoals de app ze in een zoekprofiel zet. */
   private async locationNames(location: string): Promise<string[]> {
-    const pat = likePattern(location);
+    const pat = placePattern(location);
     if (!pat) return [];
     const q = quoteValue(pat);
     const names = new Set<string>();
     for (let off = 0; off < 6000; off += 1000) {
       const { rows } = await this.db.get("web_woningen", [
         ["select", "location"],
-        ["or", `(location.ilike.${q},sublocation.ilike.${q})`],
+        ["or", `(location.imatch.${q},sublocation.imatch.${q})`],
         ["order", "id.asc"],
         ["limit", "1000"],
         ["offset", String(off)],
@@ -1823,16 +1830,16 @@ export class Server {
       "id,reference,name,province,area,location,units_total,units_available,price_min,price_max,price_list_updated_at,completion_label,cover_url";
     const params: [string, string][] = [["select", select]];
     if (typeof a.location === "string" && a.location.trim()) {
-      const pat = likePattern(a.location);
-      if (pat) params.push(["or", `(location.ilike.${quoteValue(pat)},name.ilike.${quoteValue(pat)})`]);
+      const pat = placePattern(a.location);
+      if (pat) params.push(["or", `(location.imatch.${quoteValue(pat)},name.imatch.${quoteValue(pat)})`]);
     }
     if (typeof a.area === "string" && a.area.trim()) {
-      const pat = likePattern(a.area);
-      if (pat) params.push(["area", "ilike." + pat]);
+      const pat = placePattern(a.area);
+      if (pat) params.push(["area", "imatch." + pat]);
     }
     if (typeof a.province === "string" && a.province.trim()) {
-      const pat = likePattern(a.province);
-      if (pat) params.push(["province", "ilike." + pat]);
+      const pat = placePattern(a.province);
+      if (pat) params.push(["province", "imatch." + pat]);
     }
     const minP = num(a.min_price), maxP = num(a.max_price);
     // Overlap van prijsrange: het project heeft iets binnen [min,max].
@@ -1892,9 +1899,10 @@ export class Server {
       currency: "EUR",
       retrieved_at: new Date().toISOString(),
       results,
+      location_suggestions: results.length || offset || !a.location ? undefined : await this.suggestLocations(String(a.location)).then((l) => (l.length ? l : undefined), () => undefined),
       note:
         results.length === 0
-          ? "No matching new-build projects. Try a wider price range or another location."
+          ? "No matching new-build projects. Try a wider price range or another location (see location_suggestions if present)."
           : "Show each project's url: the project page on wesellhomes.es has the full price list, floor plans and a contact form.",
     };
   }
@@ -1967,8 +1975,8 @@ export class Server {
       ["select", "province,location"],
     ];
     if (typeof a.province === "string" && a.province.trim()) {
-      const pat = likePattern(a.province);
-      if (pat) params.push(["province", "ilike." + pat]);
+      const pat = placePattern(a.province);
+      if (pat) params.push(["province", "imatch." + pat]);
     }
     const counts = new Map<string, number>();
     const pageSize = 1000;
@@ -2072,7 +2080,9 @@ export class Server {
       }
       return d[b.length];
     };
-    const scored = (await this.locationList()).map((n) => {
+    const known = await this.locationList();
+    if (known.some((n) => strip(n) === sq)) return []; // goed gespeld: er is hier alleen niets dat past
+    const scored = known.map((n) => {
       const sn = strip(n);
       const score = sn.startsWith(sq) || sq.startsWith(sn) ? 0 : sn.includes(sq) ? 1 : dist(sq, sn.slice(0, Math.max(sq.length, 3)) ) + 1;
       return { n, score };
